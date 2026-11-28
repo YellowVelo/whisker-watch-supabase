@@ -545,3 +545,203 @@ describe('inventory.sql is one read-only select (AC10)', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// QA edge cases (spec 0089 QA pass)
+// ---------------------------------------------------------------------------
+
+describe('QA: expected differences edge cases', () => {
+  const prodRows = withRow(baseRows(), { kind: 'bucket', item: 'uploads', detail: 'public=false; file_size_limit=1; allowed_mime_types=' });
+
+  it('an expected-differences entry never hides a broken safety rule', async () => {
+    const bad = withRow(baseRows(), { kind: 'table', item: 'public.pets', detail: 'relkind=r; rls=false; force_rls=false' });
+    const { code, report } = await run({
+      argv: ['--only', 'dev,prod'],
+      fetcher: fakeFetcher({ dev: baseRows(), prod: bad }),
+      expectedText: JSON.stringify([{ kind: 'table', item: 'public.pets', reason: 'trying to hide it' }]),
+    });
+    expect(code).toBe(1);
+    expect(report).toContain('R3 public.pets: row lock (RLS) is off');
+    expect(report).toMatch(/0 difference\(s\), 1 expected \(hidden\), 1 broken safety rule\(s\)/);
+  });
+
+  it('an invalid entry fails the run even when every project matches', async () => {
+    const { code, report } = await run({
+      fetcher: fakeFetcher({ dev: baseRows(), staging: baseRows(), prod: baseRows() }),
+      expectedText: JSON.stringify([{ kind: 'bucket', item: 'uploads', reason: '' }]),
+    });
+    expect(code).toBe(1);
+    expect(report).toContain('1 invalid expected-differences entry');
+  });
+
+  it('an entry that matches nothing is noted but does not fail', async () => {
+    const { code, report } = await run({
+      fetcher: fakeFetcher({ dev: baseRows(), staging: baseRows(), prod: baseRows() }),
+      expectedText: JSON.stringify([{ kind: 'bucket', item: 'uploads', reason: 'was different once' }]),
+    });
+    expect(code).toBe(0);
+    expect(report).toContain('Note: expected difference no longer seen: bucket uploads');
+  });
+
+  it('matches only the same kind + item (whitespace trimmed)', async () => {
+    const wrongKind = await run({
+      argv: ['--only', 'dev,prod'],
+      fetcher: fakeFetcher({ dev: baseRows(), prod: prodRows }),
+      expectedText: JSON.stringify([{ kind: 'table', item: 'uploads', reason: 'wrong kind' }]),
+    });
+    expect(wrongKind.code).toBe(1);
+    const padded = await run({
+      argv: ['--only', 'dev,prod'],
+      fetcher: fakeFetcher({ dev: baseRows(), prod: prodRows }),
+      expectedText: JSON.stringify([{ kind: ' bucket ', item: 'uploads ', reason: 'smaller limit on purpose' }]),
+    });
+    expect(padded.code).toBe(0);
+  });
+
+  it('rejects non-object and non-string entries', () => {
+    const parsed = parseExpectedDifferences(JSON.stringify([null, 'x', [], { kind: 1, item: 'a', reason: 'b' }]));
+    expect(parsed.entries).toEqual([]);
+    expect(parsed.errors).toHaveLength(4);
+  });
+});
+
+describe('QA: unreachable projects', () => {
+  it('all three unreachable: exit 2, compared nothing, no migrations line', async () => {
+    const { code, report } = await run({
+      fetcher: async (p) => { throw new Error(`cannot reach ${p.name}`); },
+      expectedText: '[]',
+    });
+    expect(code).toBe(2);
+    expect(report).toContain('compared nothing');
+    expect(report).toContain('INCOMPLETE: could not read dev, staging, prod');
+    expect(report).not.toMatch(/same migrations/);
+  });
+
+  it('two of three unreachable: compares the one it read and names both failures', async () => {
+    const { code, report } = await run({
+      fetcher: fakeFetcher({ dev: baseRows(), staging: new Error('timeout'), prod: new Error('not logged in') }),
+      expectedText: '[]',
+    });
+    expect(code).toBe(2);
+    expect(report).toContain('COULD NOT READ staging: timeout');
+    expect(report).toContain('COULD NOT READ prod: not logged in');
+    expect(report).toContain('Summary: compared dev;');
+  });
+
+  it('a non-list result or rows without migration history are unreadable', async () => {
+    const noMigrations = baseRows().filter((r) => r.kind !== 'migration');
+    for (const bad of [{ rows: baseRows() }, null, noMigrations]) {
+      const { code, report } = await run({ argv: ['--only', 'prod'], fetcher: fakeFetcher({ prod: bad }), expectedText: '[]' });
+      expect(code).toBe(2);
+      expect(report).toContain('COULD NOT READ prod');
+    }
+  });
+
+  it('a broken rule on the readable project is still reported when another fails', async () => {
+    const bad = withRow(baseRows(), { kind: 'bucket', item: 'uploads', detail: 'public=true; file_size_limit=; allowed_mime_types=' });
+    const { code, report } = await run({
+      argv: ['--only', 'dev,prod'],
+      fetcher: fakeFetcher({ dev: bad, prod: new Error('down') }),
+      expectedText: '[]',
+    });
+    expect(code).toBe(2);
+    expect(report).toContain('R4 uploads: bucket is not private');
+  });
+});
+
+describe('QA: safety rule edge cases', () => {
+  const rulesOf = (rows) => checkSafetyRules(snap(rows)).map((b) => b.rule);
+
+  it('R1: grant-option entries count (anon=X*/...), lookalike role names do not', () => {
+    expect(rulesOf(withRow(baseRows(), { kind: 'function_acl', item: 'public.f()', detail: 'anon=X*/postgres,postgres=X/postgres' }))).toEqual(['R1']);
+    expect(rulesOf(withRow(baseRows(), { kind: 'function_acl', item: 'public.f()', detail: 'anon_reader=X/postgres,postgres=X/postgres' }))).toEqual([]);
+  });
+
+  it('R1: a fully revoked ACL (NONE) passes; a null detail is treated as DEFAULT', () => {
+    expect(rulesOf(withRow(baseRows(), { kind: 'function_acl', item: 'public.f()', detail: 'NONE' }))).toEqual([]);
+    expect(rulesOf(withRow(baseRows(), { kind: 'function_acl', item: 'public.f()', detail: null }))).toEqual(['R1']);
+  });
+
+  it('R1: reports each bad function separately', () => {
+    const rows = withRow(
+      withRow(baseRows(), { kind: 'function_acl', item: 'public.f()', detail: 'DEFAULT' }),
+      { kind: 'function_acl', item: 'private.g()', detail: '=X/postgres' },
+    );
+    expect(checkSafetyRules(snap(rows)).map((b) => b.item).sort()).toEqual(['private.g()', 'public.f()']);
+  });
+
+  it('R2: an empty (NONE) starting-permissions row passes; grant option for authenticated fails', () => {
+    expect(rulesOf(withRow(baseRows(), { kind: 'default_acl', item: 'postgres / public / functions', detail: 'NONE' }))).toEqual([]);
+    expect(rulesOf(withRow(baseRows(), { kind: 'default_acl', item: 'postgres / ALL / functions', detail: 'authenticated=X*/postgres,postgres=X/postgres' }))).toEqual(['R2']);
+  });
+
+  it('R2: the public-schema row may be absent (only the database-wide row is required)', () => {
+    expect(rulesOf(withRow(baseRows(), { kind: 'default_acl', item: 'postgres / public / functions' }))).toEqual([]);
+  });
+
+  it('R4: a null public flag is not private', () => {
+    expect(rulesOf(withRow(baseRows(), { kind: 'bucket', item: 'uploads', detail: 'public=null; file_size_limit=; allowed_mime_types=' }))).toEqual(['R4']);
+  });
+
+  it('R3/R5: rls=true must be the real flag, not force_rls', () => {
+    const detail = 'relkind=r; rls=false; force_rls=true';
+    expect(rulesOf(withRow(baseRows(), { kind: 'table', item: 'public.pets', detail }))).toEqual(['R3']);
+    expect(rulesOf(withRow(baseRows(), { kind: 'table', item: 'storage.objects', detail }))).toEqual(['R5']);
+  });
+});
+
+describe('QA: three-project comparison and migrations', () => {
+  it('a difference on one project shows every project value', () => {
+    const staging = withRow(baseRows(), { kind: 'function_acl', item: 'public.f()', detail: 'postgres=X/postgres' });
+    const diffs = diffSnapshots({ dev: snap(baseRows()), staging: snap(staging), prod: snap(baseRows()) });
+    expect(diffs).toEqual([
+      {
+        kind: 'function_acl',
+        item: 'public.f()',
+        values: {
+          dev: 'postgres=X/postgres,service_role=X/postgres',
+          staging: 'postgres=X/postgres',
+          prod: 'postgres=X/postgres,service_role=X/postgres',
+        },
+      },
+    ]);
+  });
+
+  it('carriage returns in kind/item keys do not create false differences', () => {
+    const prod = baseRows().map((r) => ({ ...r, item: r.item + String.fromCharCode(13), kind: r.kind + String.fromCharCode(13, 10) }));
+    expect(diffSnapshots({ dev: snap(baseRows()), prod: snap(prod) })).toEqual([]);
+  });
+
+  it('shows the banner when histories differ even if the latest version matches', async () => {
+    const prod = withRow(baseRows(), { kind: 'migration', item: '0063' });
+    const { code, report } = await run({ fetcher: fakeFetcher({ dev: baseRows(), staging: baseRows(), prod }), expectedText: '[]' });
+    expect(code).toBe(1);
+    expect(report).toContain('Projects are on different migrations');
+    expect(report).toContain('dev 0064, staging 0064, prod 0064');
+  });
+
+  it('replays the AC1 pre-0065 baseline shape: prod R2 broken, prod constraint missing, staging grants differ', async () => {
+    const constraint = { kind: 'constraint', item: 'public.daily_check_ins.daily_check_ins_symptom_count_check', detail: 'type=c; definition_md5=1' };
+    const dev = [...baseRows(), constraint];
+    const staging = withRow([...baseRows(), constraint], { kind: 'function_acl', item: 'public.f()', detail: 'postgres=X/postgres' });
+    const prod = withRow(baseRows(), { kind: 'default_acl', item: 'postgres / public / functions', detail: '=X/postgres,postgres=X/postgres,service_role=X/postgres' });
+    const { code, report } = await run({ fetcher: fakeFetcher({ dev, staging, prod }), expectedText: '[]' });
+    expect(code).toBe(1);
+    expect(report).toContain('R2 postgres / public / functions: new functions start runnable by everyone (=X)');
+    expect(report).toContain('Constraints (1)');
+    expect(report).toContain('prod: (missing)');
+    expect(report).toContain('Functions (who may run them) (1)');
+    expect(report).toContain('Starting permissions for new objects (1)');
+    expect(report).not.toContain('Broken safety rules on dev');
+    expect(report).not.toContain('Broken safety rules on staging');
+  });
+});
+
+describe('QA: the real command line', () => {
+  it('exits 3 on a bad option without contacting any project', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const res = spawnSync(process.execPath, [path.join(HERE, 'env-diff.mjs'), '--bogus'], { encoding: 'utf8' });
+    expect(res.status).toBe(3);
+    expect(res.stdout).toContain('env-diff: unknown option: --bogus');
+  });
+});
