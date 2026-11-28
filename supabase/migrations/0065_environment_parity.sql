@@ -18,8 +18,8 @@
 --       is affected: every migration since 0059 sets grants explicitly and
 --       no public function is runnable by anon or PUBLIC on any project.
 --   * Starting permissions for new sequences in public differed on all
---     three (dev gave anon/authenticated/service_role rwU, staging nothing,
---     prod rU). No sequences exist in public today.
+--     three (dev gave anon/authenticated/service_role rwU, staging only
+--     {postgres=rwU/postgres}, prod rU). No sequences exist in public today.
 --   * Staging lacked service_role EXECUTE on 7 trigger functions that dev
 --     and prod have. Harmless (PostgreSQL doesn't check EXECUTE when a
 --     trigger fires); fixed so the projects match.
@@ -50,9 +50,9 @@
 --      table owner, which bypasses row-level security, so the gates in
 --      0055/0061/0063/0064 keep working.
 --
--- The explicit grants to postgres in steps 1 and 2 are no-ops on all three
--- projects today; they keep the owner's entry present and first in the row
--- so the result is byte-identical everywhere.
+-- The explicit grants to postgres in steps 1 and 2 make the owner's entry
+-- explicit, so all three projects end with identical rows whatever each
+-- started with. (Staging's sequence row starts as {postgres=rwU/postgres}.)
 --
 -- No gate marker is needed: nothing here depends on a frontend release.
 -- No new functions, so function_permissions.test.ts's lists don't change.

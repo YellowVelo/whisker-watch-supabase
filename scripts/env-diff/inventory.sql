@@ -46,7 +46,8 @@ where n.nspname in ('public', 'private')
 
 union all
 
--- Tables, views, sequences: type and row lock
+-- Tables, views, sequences: type and row lock (plus storage.objects and
+-- storage.buckets, whose row lock guards every file; not their columns)
 select
   'table',
   n.nspname || '.' || c.relname,
@@ -55,12 +56,13 @@ select
     || '; force_rls=' || c.relforcerowsecurity::text
 from pg_class c
 join pg_namespace n on n.oid = c.relnamespace
-where n.nspname in ('public', 'private')
+where (n.nspname in ('public', 'private')
+       or (n.nspname = 'storage' and c.relname in ('objects', 'buckets')))
   and c.relkind::text in ('r', 'p', 'v', 'm', 'S', 'f')
 
 union all
 
--- Tables, views, sequences: permissions
+-- Tables, views, sequences: permissions (plus storage.objects/buckets)
 select
   'table_acl',
   n.nspname || '.' || c.relname,
@@ -70,7 +72,8 @@ select
   end
 from pg_class c
 join pg_namespace n on n.oid = c.relnamespace
-where n.nspname in ('public', 'private')
+where (n.nspname in ('public', 'private')
+       or (n.nspname = 'storage' and c.relname in ('objects', 'buckets')))
   and c.relkind::text in ('r', 'p', 'v', 'm', 'S', 'f')
 
 union all

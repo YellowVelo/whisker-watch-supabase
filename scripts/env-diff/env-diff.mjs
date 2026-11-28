@@ -2,6 +2,14 @@
 // Spec 0089: compare database structure and permissions across the three
 // Supabase projects (dev, staging, prod), and check safety rules on each.
 //
+// Safety rules (checked on every project, fail even when all projects agree):
+//   R1 no public/private function may be run by everyone or by anon
+//   R2 postgres's starting permissions for new functions grant nothing to
+//      everyone, anon or authenticated (and the database-wide row exists)
+//   R3 every public table has its row lock (RLS) on
+//   R4 the uploads bucket is private
+//   R5 storage.objects has its row lock (RLS) on
+//
 // Usage:
 //   node scripts/env-diff/env-diff.mjs                 # all three projects
 //   node scripts/env-diff/env-diff.mjs --only dev,staging
@@ -244,6 +252,15 @@ export function checkSafetyRules(snapshot) {
     broken.push({ rule: 'R4', item: 'uploads', message: 'bucket not found' });
   } else if (!/(^|; )public=false(;|$)/.test(bucket.detail)) {
     broken.push({ rule: 'R4', item: 'uploads', message: 'bucket is not private' });
+  }
+
+  // R5: storage.objects (every uploaded file) has its row lock on; with it
+  // off, the storage rules don't apply at all.
+  const objects = snapshot.get('table' + SEP + 'storage.objects');
+  if (!objects) {
+    broken.push({ rule: 'R5', item: 'storage.objects', message: 'table not found' });
+  } else if (!/(^|; )rls=true(;|$)/.test(objects.detail)) {
+    broken.push({ rule: 'R5', item: 'storage.objects', message: 'row lock (RLS) is off' });
   }
 
   return broken;

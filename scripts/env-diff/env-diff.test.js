@@ -31,6 +31,7 @@ function baseRows() {
     { kind: 'function_acl', item: 'private.g()', detail: 'postgres=X/postgres' },
     { kind: 'table', item: 'public.pets', detail: 'relkind=r; rls=true; force_rls=false' },
     { kind: 'table', item: 'public.v_view', detail: 'relkind=v; rls=false; force_rls=false' },
+    { kind: 'table', item: 'storage.objects', detail: 'relkind=r; rls=true; force_rls=false' },
     { kind: 'default_acl', item: 'postgres / ALL / functions', detail: 'postgres=X/postgres' },
     { kind: 'default_acl', item: 'postgres / public / functions', detail: 'postgres=X/postgres,service_role=X/postgres' },
     { kind: 'bucket', item: 'uploads', detail: 'public=false; file_size_limit=10485760; allowed_mime_types=' },
@@ -227,6 +228,33 @@ describe('safety rules (AC5)', () => {
     it('fails when public or missing', () => {
       expect(rulesOf(withRow(baseRows(), { kind: 'bucket', item: 'uploads', detail: 'public=true; file_size_limit=1; allowed_mime_types=' }))).toEqual(['R4']);
       expect(rulesOf(withRow(baseRows(), { kind: 'bucket', item: 'uploads' }))).toEqual(['R4']);
+    });
+  });
+
+  describe('R5 row lock on storage.objects', () => {
+    it('passes when storage.objects has rls on', () => {
+      expect(rulesOf(baseRows())).toEqual([]);
+    });
+
+    it('fails when storage.objects has rls off or is missing', () => {
+      expect(rulesOf(withRow(baseRows(), { kind: 'table', item: 'storage.objects', detail: 'relkind=r; rls=false; force_rls=false' }))).toEqual(['R5']);
+      expect(rulesOf(withRow(baseRows(), { kind: 'table', item: 'storage.objects' }))).toEqual(['R5']);
+    });
+
+    it('fails the run even when every project agrees', async () => {
+      const bad = withRow(baseRows(), { kind: 'table', item: 'storage.objects', detail: 'relkind=r; rls=false; force_rls=false' });
+      const { code, report } = await run({
+        fetcher: fakeFetcher({ dev: bad, staging: bad, prod: bad }),
+        expectedText: '[]',
+      });
+      expect(code).toBe(1);
+      expect(report).toContain('R5 storage.objects: row lock (RLS) is off');
+      expect(report).toContain('0 difference(s), 0 expected (hidden), 3 broken safety rule(s)');
+    });
+
+    it('does not apply to storage.buckets (compared, but no rule)', () => {
+      const rows = [...baseRows(), { kind: 'table', item: 'storage.buckets', detail: 'relkind=r; rls=false; force_rls=false' }];
+      expect(rulesOf(rows)).toEqual([]);
     });
   });
 
@@ -464,6 +492,9 @@ function stripCommentsAndQuotes(sql) {
 
 const FORBIDDEN = /\b(insert|update|delete|alter|create|drop|grant|revoke|truncate|copy|merge|call|do|execute|set|reset|lock|vacuum|analyze|comment|refresh|notify|listen|prepare|reindex|cluster|discard|import|into)\b/i;
 
+// Functions that write or have side effects even inside a select.
+const SIDE_EFFECT_FUNCTIONS = /\b(query_to_xml|dblink\w*|set_config|nextval|setval|pg_advisory\w*|pg_notify|pg_reload_conf|pg_terminate_backend|pg_cancel_backend|lo_\w+)\b/i;
+
 describe('inventory.sql is one read-only select (AC10)', () => {
   const sql = fs.readFileSync(path.join(HERE, 'inventory.sql'), 'utf8');
   const code = stripCommentsAndQuotes(sql).trim();
@@ -479,7 +510,25 @@ describe('inventory.sql is one read-only select (AC10)', () => {
   it('has no write, change or dynamic-SQL keywords outside quoted text', () => {
     expect(code).not.toMatch(FORBIDDEN);
     expect(code).not.toContain('$');
-    expect(code).not.toMatch(/\b(query_to_xml|dblink|set_config|pg_terminate_backend|pg_cancel_backend|lo_\w+)\b/i);
+    expect(code).not.toMatch(SIDE_EFFECT_FUNCTIONS);
+  });
+
+  it('the side-effect guard catches write and side-effect functions', () => {
+    for (const q of [
+      "select nextval('s')",
+      "select setval('s', 1)",
+      'select pg_advisory_lock(1)',
+      'select pg_advisory_xact_lock(1)',
+      "select pg_notify('c', 'x')",
+      'select pg_reload_conf()',
+      'select pg_cancel_backend(1)',
+      'select pg_terminate_backend(1)',
+      "select dblink('x', 'y')",
+      "select lo_import('/etc/passwd')",
+    ]) {
+      expect(stripCommentsAndQuotes(q)).toMatch(SIDE_EFFECT_FUNCTIONS);
+    }
+    expect(stripCommentsAndQuotes("select 'nextval(' as x")).not.toMatch(SIDE_EFFECT_FUNCTIONS);
   });
 
   it('the guard catches a write hidden after the select', () => {
