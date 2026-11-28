@@ -9,7 +9,9 @@
 //
 // Exit codes: 0 no differences and no broken rules
 //             1 differences, broken rules, or an invalid expected-differences entry
-//             2 a project could not be read (never reported as "all clear")
+//             2 a project could not be read, or returned an invalid snapshot
+//               (never reported as "all clear")
+//             3 bad command-line options (nothing was compared)
 //
 // Read-only. Each project is linked through its own throwaway folder
 // (--workdir <temp>), so the repo's own supabase/.temp link never changes.
@@ -73,7 +75,8 @@ const ACL_KINDS = new Set(['function_acl', 'table_acl', 'default_acl', 'schema_a
 
 /**
  * Turn raw query rows into a Map keyed by kind + item. Throws on any row
- * that isn't shaped like { kind, item, detail } with string kind/item.
+ * that isn't shaped like { kind, item, detail } with string kind/item, and
+ * on two rows with the same kind + item (one would silently hide the other).
  */
 export function normalizeRows(rows) {
   if (!Array.isArray(rows)) throw new Error('query result has no rows list');
@@ -85,7 +88,9 @@ export function normalizeRows(rows) {
     const kind = normalizeDetail(row.kind);
     const item = normalizeDetail(row.item);
     const detail = ACL_KINDS.has(kind) ? normalizeAcl(row.detail) : normalizeDetail(row.detail);
-    map.set(kind + SEP + item, { kind, item, detail });
+    const key = kind + SEP + item;
+    if (map.has(key)) throw new Error(`query result has a duplicate row: ${kind} ${item}`);
+    map.set(key, { kind, item, detail });
   }
   return map;
 }
@@ -386,24 +391,38 @@ function quoteForShell(arg) {
   return /^[A-Za-z0-9_\-./:\\=,]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`;
 }
 
-/** Run `supabase <args>`; resolves stdout, rejects with a short message. */
-export function runSupabase(args) {
+const FAILURE_TAIL_LINES = 10;
+
+/** Last few non-empty lines of the CLI's stderr, or stdout if stderr is empty. */
+export function failureTail(err, stdout, stderr) {
+  const source = [stderr, stdout, err?.message].map((s) => String(s ?? '').trim()).find((s) => s !== '') ?? '';
+  return source.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-FAILURE_TAIL_LINES).join(' | ');
+}
+
+function defaultSpawn(args, options, done) {
+  if (process.platform === 'win32') {
+    // On Windows the CLI is usually an npm .cmd shim, which needs a shell.
+    exec(['supabase', ...args.map(quoteForShell)].join(' '), options, done);
+  } else {
+    execFile('supabase', args, options, done);
+  }
+}
+
+/**
+ * Run `supabase <args>`; resolves stdout, rejects with a message ending in
+ * the tail of the CLI's output. `spawn(args, options, done)` is replaceable
+ * for tests.
+ */
+export function runSupabase(args, { spawn = defaultSpawn } = {}) {
   const options = { maxBuffer: 64 * 1024 * 1024, windowsHide: true };
   return new Promise((resolve, reject) => {
-    const done = (err, stdout, stderr) => {
+    spawn(args, options, (err, stdout, stderr) => {
       if (err) {
-        const tail = String(stderr || err.message).trim().split(/\r?\n/).slice(-3).join(' | ');
-        reject(new Error(`supabase ${args.slice(0, 2).join(' ')} failed: ${tail}`));
+        reject(new Error(`supabase ${args.slice(0, 2).join(' ')} failed: ${failureTail(err, stdout, stderr)}`));
       } else {
         resolve(String(stdout));
       }
-    };
-    if (process.platform === 'win32') {
-      // On Windows the CLI is usually an npm .cmd shim, which needs a shell.
-      exec(['supabase', ...args.map(quoteForShell)].join(' '), options, done);
-    } else {
-      execFile('supabase', args, options, done);
-    }
+    });
   });
 }
 
@@ -443,7 +462,7 @@ export async function run({
   try {
     opts = parseArgs(argv);
   } catch (err) {
-    return { code: 2, report: `env-diff: ${err.message}` };
+    return { code: 3, report: `env-diff: ${err.message}` };
   }
   const projects = opts.only ? PROJECTS.filter((p) => opts.only.includes(p.name)) : PROJECTS;
   const projectNames = projects.map((p) => p.name);

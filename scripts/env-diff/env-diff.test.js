@@ -18,6 +18,7 @@ import {
   parseArgs,
   parseExpectedDifferences,
   run,
+  runSupabase,
 } from './env-diff.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -83,6 +84,18 @@ describe('normalization (AC3)', () => {
     expect(normalizeAcl('service_role=X/postgres,postgres=X/postgres')).toBe('postgres=X/postgres,service_role=X/postgres');
     const dev = withRow(baseRows(), { kind: 'function_acl', item: 'public.f()', detail: 'service_role=X/postgres,postgres=X/postgres' });
     expect(diffSnapshots({ dev: snap(dev), prod: snap(baseRows()) })).toEqual([]);
+  });
+
+  it('only hashes function bodies with carriage returns stripped (never raw prosrc)', () => {
+    const sql = fs.readFileSync(path.join(HERE, 'inventory.sql'), 'utf8');
+    const code = sql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
+    const safeHash = /md5\(\s*replace\(\s*p\.prosrc\s*,\s*chr\(13\)\s*,\s*''\s*\)\s*\)/g;
+    const functionBlock = code.slice(code.indexOf("'function'::text"), code.indexOf("'function_acl'"));
+    expect(functionBlock).toMatch(safeHash);
+    const uses = code.match(/\bprosrc\b/g) ?? [];
+    const safeUses = code.match(safeHash) ?? [];
+    expect(uses.length).toBeGreaterThan(0);
+    expect(uses.length).toBe(safeUses.length);
   });
 
   it('rejects rows without kind/item', () => {
@@ -240,6 +253,27 @@ describe('unreachable project (AC2)', () => {
     expect(report).toContain('INCOMPLETE: could not read prod');
   });
 
+  it('rejects a duplicate kind + item instead of overwriting it', () => {
+    const rows = [...baseRows(), { kind: 'function_acl', item: 'public.f()', detail: 'DEFAULT' }];
+    expect(() => normalizeRows(rows)).toThrow(/duplicate row: function_acl public\.f\(\)/);
+  });
+
+  it('treats a snapshot with a duplicate key as unreadable (exit 2, names project and key)', async () => {
+    const prod = [...baseRows(), { kind: 'bucket', item: 'uploads', detail: 'public=true; file_size_limit=; allowed_mime_types=' }];
+    const { code, report } = await run({
+      fetcher: fakeFetcher({ dev: baseRows(), staging: baseRows(), prod }),
+      expectedText: '[]',
+    });
+    expect(code).toBe(2);
+    expect(report).toContain('COULD NOT READ prod: query result has a duplicate row: bucket uploads');
+    expect(report).toContain('INCOMPLETE: could not read prod');
+  });
+
+  it('keys scheduled jobs by owner and name, since names are only unique per owner', () => {
+    const sql = fs.readFileSync(path.join(HERE, 'inventory.sql'), 'utf8');
+    expect(sql).toMatch(/'cron_job',\s*j\.username \|\| ' \/ ' \|\| coalesce\(j\.jobname/);
+  });
+
   it('treats an empty result as unreadable', async () => {
     const { code, report } = await run({ argv: ['--only', 'dev'], fetcher: fakeFetcher({ dev: [] }), expectedText: '[]' });
     expect(code).toBe(2);
@@ -276,6 +310,25 @@ describe('arguments', () => {
     expect(parseArgs(['--only', 'dev,staging', '--json', 'out'])).toEqual({ only: ['dev', 'staging'], jsonDir: 'out' });
     expect(() => parseArgs(['--only', 'qa'])).toThrow();
     expect(() => parseArgs(['--bogus'])).toThrow();
+  });
+
+  it('bad options exit 3 (not 2, which means a project could not be read)', async () => {
+    for (const argv of [['--bogus'], ['--only', 'qa'], ['--json']]) {
+      let fetched = false;
+      const { code, report } = await run({
+        argv,
+        fetcher: async () => { fetched = true; return baseRows(); },
+        expectedText: '[]',
+      });
+      expect(code).toBe(3);
+      expect(report).toMatch(/^env-diff: /);
+      expect(fetched).toBe(false);
+    }
+  });
+
+  it('documents exit code 3 in the file header', () => {
+    const src = fs.readFileSync(path.join(HERE, 'env-diff.mjs'), 'utf8');
+    expect(src).toMatch(/^\/\/\s+3 bad command-line options/m);
   });
 
   it('--only limits which projects are fetched', async () => {
@@ -344,6 +397,28 @@ describe('CLI fetcher (FR5: never touches the repo link)', () => {
       }),
     ).rejects.toThrow('not logged in');
     expect(fs.existsSync(workdir)).toBe(false);
+  });
+
+  it('runSupabase includes the last 10 lines of stderr when the CLI fails', async () => {
+    const stderr = Array.from({ length: 15 }, (_, i) => `err line ${i + 1}`).join('\r\n');
+    const spawn = (_args, _opts, done) => done(new Error('Command failed: supabase link'), 'some stdout', stderr);
+    const err = await runSupabase(['link', '--project-ref', 'x'], { spawn }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    const tail = Array.from({ length: 10 }, (_, i) => `err line ${i + 6}`).join(' | ');
+    expect(err.message).toBe(`supabase link --project-ref failed: ${tail}`);
+  });
+
+  it('runSupabase falls back to stdout when stderr is empty', async () => {
+    const spawn = (_args, _opts, done) =>
+      done(new Error('Command failed'), 'Connecting...\nError: password authentication failed\n', '');
+    await expect(runSupabase(['db', 'query'], { spawn })).rejects.toThrow(
+      'supabase db query failed: Connecting... | Error: password authentication failed',
+    );
+  });
+
+  it('runSupabase resolves stdout on success', async () => {
+    const spawn = (args, _opts, done) => done(null, `ran ${args.join(' ')}`, 'noise');
+    await expect(runSupabase(['link'], { spawn })).resolves.toBe('ran link');
   });
 
   it('extractRows reads only the rows field', () => {

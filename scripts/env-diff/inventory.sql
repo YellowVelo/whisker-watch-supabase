@@ -170,10 +170,11 @@ where n.nspname in ('public', 'private', 'storage')
 
 union all
 
--- Scheduled jobs
+-- Scheduled jobs (job names are only unique per owner, so the owner is part
+-- of the item)
 select
   'cron_job',
-  coalesce(j.jobname, 'job ' || j.jobid::text),
+  j.username || ' / ' || coalesce(j.jobname, 'job ' || j.jobid::text),
   'schedule=' || j.schedule
     || '; active=' || j.active::text
     || '; command_md5=' || md5(replace(j.command, chr(13), ''))
