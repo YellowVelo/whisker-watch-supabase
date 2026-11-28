@@ -132,7 +132,7 @@ Bug fix (migration 0016): `co_owner_user_id` was documented as "filled in once t
 One row per pet — the "Complete {Pet}'s Profile" wizard's progress and initial behavioral baseline. `id`, `created_by`, `pet_id` (unique), `health_status`, `medications_status`, `appetite_baseline`, `water_baseline`, `energy_baseline`, `mobility_baseline`, `bathroom_baseline` (all enums), `current_step` (enum, tracks wizard resume point — `vaccinations` and `review` steps added 0041, spec 0029's Onboarding Refresh, ahead of `completed`), `completed_at`, `skipped_at` (added 0013 — distinguishes "explicitly skipped" from "interrupted mid-flow," per Product Principle 6), timestamps. Diagnoses are NOT duplicated here — the wizard's "Known Conditions" card writes directly to `pets.conditions`.
 
 3.14 daily_check_ins
-One row per pet per day. `id`, `created_by`, `pet_id`, `check_in_date`, `status`, `completed_at`, `source` (`app`/`notification`/`widget`/`sitter`/`catch_up`, `catch_up` added migration `0033`), `notes`, `symptom_count` int (added 0026), timestamps. Unique on `(pet_id, check_in_date)`.
+One row per pet per day. `id`, `created_by`, `pet_id`, `check_in_date`, `status`, `completed_at`, `source` (`app`/`notification`/`widget`/`sitter`/`catch_up`, `catch_up` added migration `0033`), `notes`, `symptom_count` int, never negative (added 0026; the rule was missing on prod until migration 0065, spec 0089), timestamps. Unique on `(pet_id, check_in_date)`.
 
 `source = 'catch_up'` marks a day authored through the Catch-Up Check-In flow (single-day or multi-day, `0015_MultiDay_CatchUp_CheckIn_Specification_v1.md`) rather than logged live that same day — distinguishes a real-time entry from one backfilled possibly days or weeks after `check_in_date`.
 

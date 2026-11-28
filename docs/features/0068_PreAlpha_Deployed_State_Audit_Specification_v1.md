@@ -35,7 +35,7 @@
 
 - AC1 → process gate (Lynn's review). Not testable.
 - AC2 → each fix spec brings its own Playwright/Deno tests. Plus the read-only query for that finding, listed under its Evidence, re-run per project.
-- AC3 → the diff script (`acl.sql` + `diff3.py`, currently in the session scratchpad). Recommend committing it as `scripts/env-diff/` in a follow-up. This is the "cross-environment policy-diff tooling" that spec 0063 flagged as missing.
+- AC3 → the diff script (`acl.sql` + `diff3.py`, currently in the session scratchpad). Recommend committing it as `scripts/env-diff/` in a follow-up. This is the "cross-environment policy-diff tooling" that spec 0063 flagged as missing. **Done in spec 0089 (2026-11-28): `scripts/env-diff/`.**
 - **Seeding/access constraints:** none for this audit (read-only). Fix specs that need to prove "a stranger can't do X" need two real sessions (e.g. `test1@` acting on `test4@`'s pet). That already fits the existing fixture-account pattern.
 
 ## Visual Reference
