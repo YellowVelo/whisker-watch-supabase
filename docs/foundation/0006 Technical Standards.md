@@ -256,16 +256,17 @@ Deploy Edge Functions via CLI
 
 **Edge Function versions and startup check (added 2026-11-21, spec 0075).** Every `npm:`/`jsr:` import in an Edge Function names an exact version. An unpinned `@sentry/deno` picked up 11.16.0 on deploy and crashed `sign-up` on staging and prod for 22 hours (01:11–23:12 UTC), and no test noticed. Followed everywhere since spec 0078 (PA-62: `supabase-js@2.119.2`, `@std/encoding@1.0.11`, `@sentry/deno@11.15.0`), and enforced in CI by `supabase/tests/function_hygiene.test.ts`, which fails on any import without an exact `x.y.z`. After any function deploy, run `bash scripts/check-functions-start.sh https://<project-ref>.supabase.co` for that project. It sends every function folder an `OPTIONS` request and expects 200 **plus** the `x-deno-execution-id` header. A bare 200 isn't proof, because other Supabase layers answer some `OPTIONS` requests without running any function (found in spec 0078). A 500/503 with `WORKER_ERROR` means the function crashed on startup. `.github/workflows/function-health.yml` runs the same script hourly on dev, staging and prod, though GitHub may start it late (PA-63). It proves each function *starts*, not that it works. A local run doesn't prove a version is safe, because Supabase runs an older Deno (`supabase-edge-runtime-1.79.1`, compatible with Deno 2.1.4) than a current local install.
 
-**Database function permissions (added 2026-11-22, spec 0077).** Since migration `0059`, a new function in `public` can't be run by logged-out (`anon`) or signed-in (`authenticated`) users unless its migration grants it on purpose. A helper that RLS rules call as the user needs `grant execute on function … to authenticated` (never `anon`). A function only Edge Functions call needs only `service_role`. Revoking from `public` alone is not enough: Supabase grants `anon`/`authenticated` separately, and that gap is how PA-05 happened. Migration history doesn't prove permissions match across projects (0066 missed it), so after pushing any migration that adds or changes a function, run this on **each** project and compare. No row may show `anon=` or a bare `=X/` (everyone), and the `postgres`/`public` default-privileges row must not list `anon` or `authenticated`:
+**Database function permissions (added 2026-11-22, spec 0077).** Since migration `0059`, a new function in `public` can't be run by logged-out (`anon`) or signed-in (`authenticated`) users unless its migration grants it on purpose. A helper that RLS rules call as the user needs `grant execute on function … to authenticated` (never `anon`). A function only Edge Functions call needs only `service_role`. Revoking from `public` alone is not enough: Supabase grants `anon`/`authenticated` separately, and that gap is how PA-05 happened. Migration history doesn't prove permissions match across projects (0066 missed it). PostgreSQL also keeps starting permissions at two levels, whole database and per schema, and revoking at one leaves the other in force: 0059 cleaned only the whole-database level, so prod kept "everyone" at the `public` level until migration `0065` (spec 0089, PA-78).
 
-```sql
-select p.proname, p.proacl::text acl, coalesce(array_to_string(p.proconfig, ','), '-') cfg
-from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-where n.nspname = 'public' order by 1;
+**Cross-project check (spec 0089, replaces the old manual two-query check).** After any migration push, run `node scripts/env-diff/env-diff.mjs`. It's read-only: it links each project in its own temp folder and never changes the repo's link. It compares dev, staging and prod (functions and who may run them, tables, columns, policies including storage's, triggers, constraints, indexes, starting permissions, schema permissions, scheduled jobs, buckets, migration history), and checks five safety rules on each project:
 
-select coalesce(defaclnamespace::regnamespace::text, 'ALL') schema, defaclacl::text acl
-from pg_default_acl where defaclrole = 'postgres'::regrole and defaclobjtype = 'f';
-```
+- R1: no function anyone or a logged-out visitor can run
+- R2: new functions start locked
+- R3: every `public` table has its row lock on
+- R4: the `uploads` bucket is private
+- R5: `storage.objects` has its row lock on
+
+Exit codes: `0` clean, `1` differences or a broken rule, `2` a project couldn't be read, `3` bad option. Every remaining difference must be listed in `scripts/env-diff/expected-differences.json` with a reason. While a migration is mid-rollout, the report opens with a "projects are on different migrations" banner. Function code saved from Windows has different line endings; the script ignores this.
 
 `supabase/tests/function_permissions.test.ts` checks every function's group on dev in CI. When you add a function, add it to that file's lists and to the right group in migration `0059`'s pattern.
 

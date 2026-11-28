@@ -1,6 +1,6 @@
 # 0089_Database_Permissions_Parity_And_Env_Diff_Specification_v1
 
-**Status:** Approved by Lynn 2026-11-27, including the sequence choice (item 4). Building.
+**Status:** Built 2026-11-28 on `claude/spec-0089-db-permissions-parity`. Every task review passed (two small fix rounds), QA passed, final whole-branch review passed. 0065 is on dev. PROTECTED: merge waits for Lynn's OK; then 0065 goes to staging and prod. Approved by Lynn 2026-11-27, including the sequence choice (item 4).
 **Date:** 2026-11-27
 **Punch list:** PA-16, PA-78 (bundle B02, "Same database permissions on all 3 projects")
 **Branch:** `claude/spec-0089-db-permissions-parity` (off `main` at `9399bfc`)
@@ -77,10 +77,10 @@ None. No UI changes.
 ### The script (`scripts/env-diff/`)
 
 - **`inventory.sql`**: one `select … union all …` statement returning `(kind, item, detail)` rows for the `public` and `private` schemas (and `storage` policies, `auth` triggers): functions (`pg_get_function_identity_arguments`, `prosecdef`, `proconfig`, `proacl`, `md5(replace(prosrc, chr(13), ''))`), tables/views/sequences (`relkind`, `relrowsecurity`, `relforcerowsecurity`, `relacl`), columns (`information_schema.columns`), policies (`pg_policies`, `md5` of `qual`/`with_check`), triggers (`md5(pg_get_triggerdef)`, `tgenabled`), constraints (`md5(pg_get_constraintdef)`), indexes (`md5(indexdef)`), `pg_default_acl` (all roles), schema ACLs, `cron.job` (schedule, active, `md5(command)`), `storage.buckets`, `supabase_migrations.schema_migrations`. Prototyped on 2026-11-27 against all three projects: 761 items, ~118 KB per project. A function with a `null` ACL is reported as `DEFAULT`, which the safety rule treats as "everyone may run it" (that's PostgreSQL's meaning of null).
-- **`env-diff.mjs`** (Node, no new packages): for each of `dev` `rebvizgpchpzjpoohjrd`, `staging` `vfhowemvqhwoqtwybzjs`, `prod` `upvtbwienebfxznnagsg`, it makes a temp folder, runs `supabase link --project-ref <ref> --workdir <tmp>` then `supabase db query --linked -o json -f inventory.sql --workdir <tmp>`, and deletes the temp folder. The repo's `supabase/.temp` link is never touched (the method spec 0068 used by hand). It diffs by `(kind, item)` and prints differences grouped by kind, a separate "projects are on different migrations" banner listing each project's latest version, the safety-rule results per project, and a summary line. Exit `0` clean, `1` differences or broken rules, `2` a project couldn't be read. `--only dev,staging` limits projects. `--json` writes the raw snapshots to a folder for debugging.
+- **`env-diff.mjs`** (Node, no new packages): for each of `dev` `rebvizgpchpzjpoohjrd`, `staging` `vfhowemvqhwoqtwybzjs`, `prod` `upvtbwienebfxznnagsg`, it makes a temp folder, runs `supabase link --project-ref <ref> --workdir <tmp>` then `supabase db query --linked -o json -f inventory.sql --workdir <tmp>`, and deletes the temp folder. The repo's `supabase/.temp` link is never touched (the method spec 0068 used by hand). It diffs by `(kind, item)` and prints differences grouped by kind, a separate "projects are on different migrations" banner listing each project's latest version, the safety-rule results per project, and a summary line. Exit `0` clean, `1` differences or broken rules (or a bad `expected-differences.json` entry), `2` a project couldn't be read (or returned a broken snapshot, e.g. a duplicate row), `3` a bad command option (added in review, so a typo can't look like an unreachable project). `--only dev,staging` limits projects. `--json` writes the raw snapshots to a folder for debugging.
 - The query result comes back wrapped as untrusted data; the script reads only the `rows` field and never runs anything it returned.
 - **`expected-differences.json`**: `[{ "kind": "...", "item": "...", "reason": "..." }]`, starting as `[]`. Missing `reason` → exit 1.
-- **Safety rules (per project):** R1 no `public`/`private` function ACL is `DEFAULT`/null, contains a bare `=X/` (everyone) or `anon=`. R2 the `postgres` default-ACL rows for functions (`ALL` and `public`) contain no bare `=X/`, `anon=` or `authenticated=`. R3 every `public` table (`relkind r`/`p`) has `rls=true`. R4 bucket `uploads` has `public=false`.
+- **Safety rules (per project):** R1 no `public`/`private` function ACL is `DEFAULT`/null, contains a bare `=X/` (everyone) or `anon=`. R2 the `postgres` default-ACL rows for functions (`ALL` and `public`) contain no bare `=X/`, `anon=` or `authenticated=`. R3 every `public` table (`relkind r`/`p`) has `rls=true`. R4 bucket `uploads` has `public=false`. **R5** (added in review) `storage.objects` exists and has `rls=true`: if storage's row lock were off, every photo and document rule would stop applying. For this, `storage.objects` and `storage.buckets` also get table and permission rows (not columns). Scheduled jobs are keyed `owner / name`, since job names are only unique per owner.
 - **`env-diff.test.js`** (vitest): diff, line-ending normalization, expected-differences filtering and validation, each safety rule, unreachable-project handling, and the read-only guard on `inventory.sql` (one statement, starts with `select`, no `insert|update|delete|alter|create|drop|grant|revoke|truncate|copy` outside quoted text). `vitest.config` already picks up `*.test.js`; the builder checks that it includes `scripts/`.
 
 ### Migration `0065_environment_parity.sql`
@@ -104,6 +104,15 @@ No new functions, so `function_permissions.test.ts` lists don't change.
 
 - **Design System compliance:** no UI changes; nothing to check.
 - **Constraints from CLAUDE.md / locked decisions:** respected. Migration gate markers aren't needed (no frontend dependency). Agents test on dev only; the prod/staging live runs are read-only, plus the 0065 push itself, done during deploy as for every migration. Spec 0083/0086 work isn't touched.
+
+## Results
+
+- **AC1 baseline (2026-11-27, before 0065, all three projects):** exit 1. Prod broke R2 (new functions in `public` start runnable by everyone). 16 differences: prod missing `daily_check_ins_symptom_count_check`; `postgres / public` starting permissions for functions and sequences; the 7 staging trigger grants; `private.deploy_markers` row lock; and spec 0086's migration 0064 (then dev-only: the migration row plus 4 changed functions). Staging's trigger functions are owned by `postgres`, prod has no other symptom-count rule, and no project has a negative count (checked read-only).
+- **Dev (2026-11-27):** 0065 pushed (dry run listed only 0065). AC8: running the file again succeeded and changed nothing. AC6: a probe function created on dev got `{postgres=X/postgres,service_role=X/postgres}` and was dropped. Dev's starting rows afterwards: functions `{postgres=X/postgres,service_role=X/postgres}`, sequences `{postgres=rwU/postgres,authenticated=rU/postgres,service_role=rwU/postgres}`. `env-diff --only dev`: 0 differences, 0 broken rules.
+- **Mid-rollout (staging and prod had since reached 0064):** 11 differences, every one something 0065 fixes; storage rows identical on all three.
+- **AC9:** `function_permissions.test.ts` runs against dev in the PR's CI.
+- **AC7:** pending. Run after 0065 reaches staging and prod.
+- **Tests:** `scripts/env-diff/env-diff.test.js`, 79 vitest tests.
 
 ## Repo Findings & Risks
 
