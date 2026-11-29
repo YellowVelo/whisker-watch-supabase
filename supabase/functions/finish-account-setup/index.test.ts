@@ -30,7 +30,7 @@ import {
   requireEnv,
 } from '../_shared/testHelpers.ts';
 import { PRIVACY_VERSION, TOS_VERSION } from '../_shared/legalVersions.ts';
-import { PASSWORD_BREACHED_ERROR, PASSWORD_LENGTH_ERROR } from '../_shared/passwordPolicy.ts';
+import { MAX_PASSWORD_LENGTH, PASSWORD_BREACHED_ERROR, PASSWORD_LENGTH_ERROR } from '../_shared/passwordPolicy.ts';
 
 const GENERIC_ERROR = 'Something went wrong. Please try again.';
 const IN_CI = Deno.env.get('CI') === 'true';
@@ -256,7 +256,7 @@ Deno.test('finish-account-setup: refuses without the Terms tick, and refuses bre
     assertEquals(breached.status, 400);
     assertEquals(breached.json, { error: PASSWORD_BREACHED_ERROR });
 
-    for (const badPassword of [undefined, 'short', 'x'.repeat(129), 12345678]) {
+    for (const badPassword of [undefined, 'short', 'x'.repeat(73), 12345678]) {
       const body: Record<string, unknown> = { action: 'finish', accepted_terms: true };
       if (badPassword !== undefined) body.password = badPassword;
       const res = await call(body);
@@ -280,6 +280,26 @@ Deno.test('finish-account-setup: refuses without the Terms tick, and refuses bre
     assertEquals(refreshError, null);
     const status = await callFunction('finish-account-setup', refreshed!.session!.access_token, { action: 'status' });
     assertEquals(status.json, { needs_password: true, needs_consent: true });
+  } finally {
+    await deleteScratchUser(userId);
+  }
+});
+
+Deno.test('finish-account-setup: accepts an unbreached password of exactly 72 characters, Supabase Auth\'s own limit (spec 0090 AC2b)', async () => {
+  assertEquals(MAX_PASSWORD_LENGTH, 72);
+  const { userId, email, session } = await createClickedAccount('max-length');
+  try {
+    const longPassword = `Fin-${crypto.randomUUID()}${crypto.randomUUID()}`.slice(0, MAX_PASSWORD_LENGTH);
+    assertEquals(longPassword.length, 72);
+
+    const finish = await callFunction('finish-account-setup', session.access_token, {
+      action: 'finish',
+      password: longPassword,
+      accepted_terms: true,
+    });
+    assertEquals(finish.status, 200);
+    assertEquals(finish.json, { finished: true });
+    assertEquals(await passwordWorks(email, longPassword), true);
   } finally {
     await deleteScratchUser(userId);
   }
