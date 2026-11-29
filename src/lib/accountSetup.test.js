@@ -25,6 +25,8 @@ const {
   GENERIC_ERROR,
   PASSWORD_LENGTH_ERROR,
   PASSWORD_BREACHED_ERROR,
+  MIN_PASSWORD_LENGTH,
+  MAX_PASSWORD_LENGTH,
 } = await import('./accountSetup');
 
 // A supabase-js FunctionsHttpError look-alike: the function's JSON body
@@ -296,10 +298,15 @@ describe('app/server parity: password messages (spec 0086)', () => {
   it('uses the server breached-password text', () => {
     expect(policy).toContain(`'${PASSWORD_BREACHED_ERROR}'`);
   });
-  it('uses the server length text (8 to 128)', () => {
-    expect(policy).toContain('MIN_PASSWORD_LENGTH = 8;');
-    expect(policy).toContain('MAX_PASSWORD_LENGTH = 128;');
-    expect(PASSWORD_LENGTH_ERROR).toBe('Password must be between 8 and 128 characters');
+  it('uses the server length limits and text (8 to 72, spec 0090)', () => {
+    expect(MIN_PASSWORD_LENGTH).toBe(8);
+    expect(MAX_PASSWORD_LENGTH).toBe(72);
+    expect(policy).toContain(`MIN_PASSWORD_LENGTH = ${MIN_PASSWORD_LENGTH};`);
+    expect(policy).toContain(`MAX_PASSWORD_LENGTH = ${MAX_PASSWORD_LENGTH};`);
+    expect(PASSWORD_LENGTH_ERROR).toBe('Password must be between 8 and 72 characters');
+    expect(PASSWORD_LENGTH_ERROR).toBe(
+      `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters`,
+    );
     expect(policy).toContain('`Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters`');
   });
 });

@@ -3,14 +3,19 @@
 // finish-account-setup uses the same ones).
 
 export const MIN_PASSWORD_LENGTH = 8;
-export const MAX_PASSWORD_LENGTH = 128;
+// 72, not more (spec 0090, FR2): Supabase Auth itself refuses any password
+// over 72 characters ("Password cannot be longer than 72 characters",
+// tested on dev 2026-11-29), so a longer limit here would let a password
+// pass our check and then fail at Supabase with its own wording. The app's
+// copy (src/lib/accountSetup.js) is kept equal by accountSetup.test.js.
+export const MAX_PASSWORD_LENGTH = 72;
 
 export const PASSWORD_LENGTH_ERROR =
   `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters`;
 export const PASSWORD_BREACHED_ERROR =
   'This password has appeared in a data breach. Please choose a different password.';
 
-// Returns the length error text if `password` isn't a string of 8-128
+// Returns the length error text if `password` isn't a string of 8 to 72
 // characters, otherwise null. Rejects the request's own shape only, so
 // it's never an account-enumeration concern.
 export function passwordLengthError(password: unknown): string | null {

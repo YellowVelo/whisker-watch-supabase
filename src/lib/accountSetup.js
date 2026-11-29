@@ -21,7 +21,10 @@ export const GENERIC_ERROR = 'Something went wrong. Please try again.';
 // The server's own password messages (supabase/functions/_shared/
 // passwordPolicy.ts), kept identical by accountSetup.test.js. These are
 // the person's mistake, not a bug, so they aren't reported to Sentry.
-export const PASSWORD_LENGTH_ERROR = 'Password must be between 8 and 128 characters';
+// 72 is Supabase Auth's own limit (spec 0090).
+export const MIN_PASSWORD_LENGTH = 8;
+export const MAX_PASSWORD_LENGTH = 72;
+export const PASSWORD_LENGTH_ERROR = 'Password must be between 8 and 72 characters';
 export const PASSWORD_BREACHED_ERROR =
   'This password has appeared in a data breach. Please choose a different password.';
 const EXPECTED_ERRORS = [PASSWORD_LENGTH_ERROR, PASSWORD_BREACHED_ERROR];

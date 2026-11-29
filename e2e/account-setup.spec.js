@@ -196,7 +196,7 @@ test.describe('seeded accounts', () => {
       // AC5: the server's own messages show on the page, and nothing is
       // recorded (real calls to the deployed function).
       for (const [bad, message] of [
-        ['short1', 'Password must be between 8 and 128 characters'],
+        ['short1', 'Password must be between 8 and 72 characters'],
         ['password123', 'This password has appeared in a data breach. Please choose a different password.'],
       ]) {
         await page.getByLabel('Password', { exact: true }).fill(bad);
