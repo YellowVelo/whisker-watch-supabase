@@ -1,6 +1,6 @@
 # 0089_Database_Permissions_Parity_And_Env_Diff_Specification_v1
 
-**Status:** Built 2026-11-28 on `claude/spec-0089-db-permissions-parity`. Every task review passed (two small fix rounds), QA passed, final whole-branch review passed. 0065 is on dev. PROTECTED: merge waits for Lynn's OK; then 0065 goes to staging and prod. Approved by Lynn 2026-11-27, including the sequence choice (item 4).
+**Status:** Shipped 2026-11-28. PR #71 merged with Lynn's OK (every task review, QA and the final review passed). 0065 is on dev, staging and prod; `env-diff` reports 0 differences and 0 broken rules across all three. Approved by Lynn 2026-11-27, including the sequence choice (item 4).
 **Date:** 2026-11-27
 **Punch list:** PA-16, PA-78 (bundle B02, "Same database permissions on all 3 projects")
 **Branch:** `claude/spec-0089-db-permissions-parity` (off `main` at `9399bfc`)
@@ -111,7 +111,7 @@ No new functions, so `function_permissions.test.ts` lists don't change.
 - **Dev (2026-11-27):** 0065 pushed (dry run listed only 0065). AC8: running the file again succeeded and changed nothing. AC6: a probe function created on dev got `{postgres=X/postgres,service_role=X/postgres}` and was dropped. Dev's starting rows afterwards: functions `{postgres=X/postgres,service_role=X/postgres}`, sequences `{postgres=rwU/postgres,authenticated=rU/postgres,service_role=rwU/postgres}`. `env-diff --only dev`: 0 differences, 0 broken rules.
 - **Mid-rollout (staging and prod had since reached 0064):** 11 differences, every one something 0065 fixes; storage rows identical on all three.
 - **AC9:** `function_permissions.test.ts` runs against dev in the PR's CI.
-- **AC7:** pending. Run after 0065 reaches staging and prod.
+- **Ship (2026-11-28):** after PR #71 merged, 0065 was pushed to staging, then prod, each from a scratch-folder link with a dry run first that listed only 0065. **AC7:** `node scripts/env-diff/env-diff.mjs` with all three on 0065: 0 differences, 0 expected, 0 broken safety rules, exit 0. Prod's `postgres / public / functions` starting row is now `{postgres=X/postgres,service_role=X/postgres}` (no bare `=X/`). No functions were deployed, so no startup check was needed. PA-86 (logged by spec 0086 for the same prod row) is closed as a duplicate of PA-78.
 - **Tests:** `scripts/env-diff/env-diff.test.js`, 79 vitest tests.
 
 ## Repo Findings & Risks
