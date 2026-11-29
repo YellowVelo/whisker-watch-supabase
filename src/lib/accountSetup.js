@@ -235,3 +235,35 @@ export function inviteDestination({ isSitterInvite, petId }) {
   if (isSitterInvite) return '/pet-sitter';
   return petId ? `/pets?highlight=${encodeURIComponent(petId)}` : '/';
 }
+
+const RESET_FEATURE = 'password_reset';
+
+/**
+ * Saves a new password for the signed-in session (the reset page,
+ * spec 0090 FR5). Checks the length first, so a too-short or too-long
+ * password never reaches Supabase. Supabase's own refusals are turned
+ * into the app's approved wording; anything else shows GENERIC_ERROR and
+ * is reported to Sentry. Never throws.
+ *
+ * @param {string} password
+ * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+ */
+export async function setNewPassword(password) {
+  const lengthError = passwordLengthError(password);
+  if (lengthError) return { ok: false, error: lengthError };
+  try {
+    const { error } = await supabase.auth.updateUser({ password });
+    if (!error) return { ok: true };
+    if (error.code === 'weak_password') {
+      // AuthWeakPasswordError's reasons, e.g. ['pwned'] or ['length'].
+      const { reasons } = /** @type {{ reasons?: unknown }} */ (error);
+      const breached = Array.isArray(reasons) && reasons.includes('pwned');
+      return { ok: false, error: breached ? PASSWORD_BREACHED_ERROR : PASSWORD_LENGTH_ERROR };
+    }
+    reportClientError(error, { feature: RESET_FEATURE, note: 'Setting a new password failed' });
+    return { ok: false, error: GENERIC_ERROR };
+  } catch (err) {
+    reportClientError(err, { feature: RESET_FEATURE, note: 'Setting a new password failed' });
+    return { ok: false, error: GENERIC_ERROR };
+  }
+}
