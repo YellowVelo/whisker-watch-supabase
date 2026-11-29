@@ -29,6 +29,26 @@ export const PASSWORD_BREACHED_ERROR =
   'This password has appeared in a data breach. Please choose a different password.';
 const EXPECTED_ERRORS = [PASSWORD_LENGTH_ERROR, PASSWORD_BREACHED_ERROR];
 
+/**
+ * The same length rule as the server's passwordLengthError(): at least 8
+ * characters and at most 72 UTF-8 bytes, because Supabase Auth counts
+ * bytes (an accented letter takes 2, an emoji up to 4). Returns
+ * PASSWORD_LENGTH_ERROR when the password breaks it, otherwise null.
+ *
+ * @param {unknown} password
+ * @returns {string | null}
+ */
+export function passwordLengthError(password) {
+  if (
+    typeof password !== 'string' ||
+    password.length < MIN_PASSWORD_LENGTH ||
+    new TextEncoder().encode(password).length > MAX_PASSWORD_LENGTH
+  ) {
+    return PASSWORD_LENGTH_ERROR;
+  }
+  return null;
+}
+
 const FUNCTION_NAME = 'finish-account-setup';
 const FEATURE = 'account_setup';
 

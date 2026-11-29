@@ -256,7 +256,10 @@ Deno.test('finish-account-setup: refuses without the Terms tick, and refuses bre
     assertEquals(breached.status, 400);
     assertEquals(breached.json, { error: PASSWORD_BREACHED_ERROR });
 
-    for (const badPassword of [undefined, 'short', 'x'.repeat(73), 12345678]) {
+    // 40 'é' is 40 characters but 80 UTF-8 bytes; Supabase Auth counts
+    // bytes, so it must be refused with our message, not Supabase's (spec 0090).
+    const accentedPassword = 'é'.repeat(40);
+    for (const badPassword of [undefined, 'short', 'x'.repeat(73), accentedPassword, 12345678]) {
       const body: Record<string, unknown> = { action: 'finish', accepted_terms: true };
       if (badPassword !== undefined) body.password = badPassword;
       const res = await call(body);
@@ -271,6 +274,7 @@ Deno.test('finish-account-setup: refuses without the Terms tick, and refuses bre
     assertEquals(row.privacy_version, null);
     assertEquals(await passwordWorks(email, goodPassword), false);
     assertEquals(await passwordWorks(email, 'password123'), false);
+    assertEquals(await passwordWorks(email, accentedPassword), false);
 
     // The email-link sign-in method survives a refresh, so the refreshed
     // session still needs a password (decision 7).

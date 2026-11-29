@@ -27,6 +27,7 @@ const {
   PASSWORD_BREACHED_ERROR,
   MIN_PASSWORD_LENGTH,
   MAX_PASSWORD_LENGTH,
+  passwordLengthError,
 } = await import('./accountSetup');
 
 // A supabase-js FunctionsHttpError look-alike: the function's JSON body
@@ -290,6 +291,25 @@ describe('inviteDestination', () => {
   });
 });
 
+describe('passwordLengthError (spec 0090: 8 characters to 72 UTF-8 bytes)', () => {
+  it.each([
+    ['8 ASCII characters', 'a'.repeat(8)],
+    ['72 ASCII characters', 'a'.repeat(72)],
+    ["36 'é' (72 bytes)", 'é'.repeat(36)],
+  ])('accepts %s', (_label, pw) => {
+    expect(passwordLengthError(pw)).toBeNull();
+  });
+  it.each([
+    ['7 characters', 'a'.repeat(7)],
+    ['73 ASCII characters', 'a'.repeat(73)],
+    ["40 'é' (40 characters, 80 bytes)", 'é'.repeat(40)],
+    ['a non-string', 12345678],
+    ['undefined', undefined],
+  ])('refuses %s with the approved message', (_label, pw) => {
+    expect(passwordLengthError(pw)).toBe(PASSWORD_LENGTH_ERROR);
+  });
+});
+
 describe('app/server parity: password messages (spec 0086)', () => {
   const policy = readFileSync(
     fileURLToPath(new URL('../../supabase/functions/_shared/passwordPolicy.ts', import.meta.url)),
@@ -308,5 +328,9 @@ describe('app/server parity: password messages (spec 0086)', () => {
       `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters`,
     );
     expect(policy).toContain('`Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters`');
+  });
+  it('counts the upper bound in UTF-8 bytes on both sides, like Supabase Auth', () => {
+    expect(policy).toContain('new TextEncoder().encode(password).length > MAX_PASSWORD_LENGTH');
+    expect(policy).toContain('password.length < MIN_PASSWORD_LENGTH');
   });
 });
