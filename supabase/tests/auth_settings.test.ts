@@ -15,13 +15,17 @@
 // breach database (HaveIBeenPwned) at that moment.
 //
 // AC2 uses one scratch user and one recovery-link redemption (no password
-// sign-in), per the sign-in rate-limit rule in CLAUDE.md.
+// sign-in), per the sign-in rate-limit rule in CLAUDE.md. The QA tests
+// after it (byte-counted 72 limit, same-password refusal) reuse that same
+// session and don't depend on the dashboard settings; the last test
+// deletes the user.
 //
 // Run: deno test --allow-net --allow-env --node-modules-dir=none supabase/tests/auth_settings.test.ts
 
 import { assert, assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { createClient, isAuthWeakPasswordError, type SupabaseClient } from 'jsr:@supabase/supabase-js@2.119.2';
 import { adminClient, deleteScratchUser, requireEnv } from '../functions/_shared/testHelpers.ts';
+import { MAX_PASSWORD_LENGTH, passwordLengthError } from '../functions/_shared/passwordPolicy.ts';
 
 const DEV_PROJECT_REF = 'rebvizgpchpzjpoohjrd';
 const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') ?? '').replace(/\/$/, '');
@@ -63,10 +67,13 @@ function ac2SkipReason(): string | null {
 const AC2_SKIP = ac2SkipReason();
 if (AC2_SKIP) console.log(AC2_SKIP);
 
-Deno.test({
-  name: 'AC2: a reset-link password change refuses breached, 7- and 73-character passwords and accepts 8 and 72',
-  ignore: AC2_SKIP !== null,
-  fn: async () => {
+// One scratch user and one recovery-link redemption for the whole file,
+// made on first use and deleted by the last test.
+let scratchUserId: string | null = null;
+let recoveryClient: Promise<SupabaseClient> | null = null;
+
+function recoverySession(): Promise<SupabaseClient> {
+  recoveryClient ??= (async () => {
     const admin = adminClient();
     const email = `ci-scratch-${Date.now()}-auth-settings@wyskerwatch.com`;
     const { data: created, error: createError } = await admin.auth.admin.createUser({
@@ -77,25 +84,33 @@ Deno.test({
     if (createError || !created?.user) {
       throw new Error(`Failed to create scratch user: ${createError?.message}`);
     }
-    const userId = created.user.id;
+    scratchUserId = created.user.id;
+    const { data: link, error: linkError } = await admin.auth.admin.generateLink({ type: 'recovery', email });
+    if (linkError || !link?.properties?.hashed_token) {
+      throw new Error(`Failed to generate recovery link: ${linkError?.message}`);
+    }
+    // Redeem the link the way /reset-password does; the client keeps the session.
+    const client: SupabaseClient = createClient(SUPABASE_URL, requireEnv('SUPABASE_ANON_KEY'), {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: redeemed, error: redeemError } = await client.auth.verifyOtp({
+      token_hash: link.properties.hashed_token,
+      type: 'recovery',
+    });
+    if (redeemError || !redeemed?.session) {
+      throw new Error(`Failed to redeem recovery link: ${redeemError?.message}`);
+    }
+    return client;
+  })();
+  return recoveryClient;
+}
 
-    try {
-      const { data: link, error: linkError } = await admin.auth.admin.generateLink({ type: 'recovery', email });
-      if (linkError || !link?.properties?.hashed_token) {
-        throw new Error(`Failed to generate recovery link: ${linkError?.message}`);
-      }
-      // Redeem the link the way /reset-password does; the client keeps the session.
-      const client: SupabaseClient = createClient(SUPABASE_URL, requireEnv('SUPABASE_ANON_KEY'), {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-      const { data: redeemed, error: redeemError } = await client.auth.verifyOtp({
-        token_hash: link.properties.hashed_token,
-        type: 'recovery',
-      });
-      if (redeemError || !redeemed?.session) {
-        throw new Error(`Failed to redeem recovery link: ${redeemError?.message}`);
-      }
-
+Deno.test({
+  name: 'AC2: a reset-link password change refuses breached, 7- and 73-character passwords and accepts 8 and 72',
+  ignore: AC2_SKIP !== null,
+  fn: async () => {
+    {
+      const client = await recoverySession();
       const failures: string[] = [];
 
       async function expectWeak(label: string, password: string, reason: string) {
@@ -134,8 +149,74 @@ Deno.test({
         `Auth password settings are not as spec 0090 requires (minimum length 8, leaked-password ` +
           `protection on):\n  - ${failures.join('\n  - ')}`,
       );
-    } finally {
-      await deleteScratchUser(userId);
     }
+  },
+});
+
+// QA (spec 0090, reviewer's Unverified list): Supabase counts its 72 limit
+// in UTF-8 bytes, and the app's rule (passwordPolicy.ts, mirrored by
+// src/lib/accountSetup.js) must agree with it exactly at the top edge, or a
+// password would pass our check and then fail at Supabase with Supabase's
+// own wording. Independent of the dashboard settings (the 72-byte cap is
+// Supabase's, not a setting), so this passes before and after Lynn's change.
+Deno.test({
+  name: 'QA: the reset-link 72 limit counts UTF-8 bytes, exactly as passwordLengthError() does',
+  ignore: AC2_SKIP !== null,
+  fn: async () => {
+    const client = await recoverySession();
+    const tail = (n: number) => randomPassword(n);
+    // Random 2-byte letters (é, ü, ñ, ...), so the password is never on a breach list.
+    const accented = (n: number) =>
+      Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => 'éüñçàøåö'[b % 8]).join('');
+    const probes: Array<[string, string]> = [
+      ['36 accented letters (36 letters, 72 bytes)', accented(36)],
+      ['30 accented letters + a paw emoji + 8 ASCII (72 bytes)', accented(30) + '🐾' + tail(8)],
+      ['36 accented letters + 1 ASCII (37 letters, 73 bytes)', accented(36) + tail(1)],
+      ["17 paw emoji + 5 ASCII (39 UTF-16 units, 73 bytes)", '🐾'.repeat(17) + tail(5)],
+      ['72 ASCII', tail(72)],
+      ['73 ASCII', tail(73)],
+    ];
+    const failures: string[] = [];
+    for (const [label, password] of probes) {
+      const bytes = new TextEncoder().encode(password).length;
+      const appAccepts = passwordLengthError(password) === null;
+      assertEquals(appAccepts, bytes <= MAX_PASSWORD_LENGTH, `${label}: app rule disagrees with its own byte count`);
+      const { error } = await client.auth.updateUser({ password });
+      const supabaseAccepts = !error;
+      if (supabaseAccepts !== appAccepts) {
+        failures.push(
+          `${label} (${bytes} bytes): app ${appAccepts ? 'accepts' : 'refuses'}, Supabase ` +
+            `${supabaseAccepts ? 'accepts' : `refuses (${error?.code}: ${error?.message})`}`,
+        );
+      }
+    }
+    assert(failures.length === 0, `App and Supabase disagree on the 72 limit:\n  - ${failures.join('\n  - ')}`);
+  },
+});
+
+// QA: what Supabase answers when the new password equals the current one.
+// setNewPassword() (src/lib/accountSetup.js) shows GENERIC_ERROR for any code
+// other than weak_password and reports it to Sentry, so this is what a person
+// who re-types their current password on the reset page sees (spec 0090 AC8
+// "any other error"). Recorded here so a change in Supabase's code is noticed.
+Deno.test({
+  name: 'QA: re-saving the current password on a reset link is refused with code same_password',
+  ignore: AC2_SKIP !== null,
+  fn: async () => {
+    const client = await recoverySession();
+    const password = randomPassword(20);
+    const first = await client.auth.updateUser({ password });
+    assertEquals(first.error, null, `first save refused: ${first.error?.message}`);
+    const again = await client.auth.updateUser({ password });
+    assert(again.error, 'saving the same password twice was accepted');
+    assertEquals(again.error.code, 'same_password', `unexpected code ${again.error.code}: ${again.error.message}`);
+  },
+});
+
+Deno.test({
+  name: 'cleanup: delete the scratch user',
+  ignore: AC2_SKIP !== null,
+  fn: async () => {
+    if (scratchUserId) await deleteScratchUser(scratchUserId);
   },
 });

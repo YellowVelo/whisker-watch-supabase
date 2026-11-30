@@ -371,6 +371,42 @@ describe('setNewPassword (reset page, spec 0090 AC8)', () => {
   });
 });
 
+describe('spec 0090 QA edge cases', () => {
+  it.each([
+    ['18 four-byte emoji (36 UTF-16 units, 72 bytes)', '🐾'.repeat(18), null],
+    ['18 emoji + 1 ASCII (73 bytes)', `${'🐾'.repeat(18)}a`, PASSWORD_LENGTH_ERROR],
+    ['an empty string', '', PASSWORD_LENGTH_ERROR],
+    ['null', null, PASSWORD_LENGTH_ERROR],
+    ['8 spaces (not trimmed, same as the server)', ' '.repeat(8), null],
+  ])('passwordLengthError: %s', (_label, pw, expected) => {
+    expect(passwordLengthError(pw)).toBe(expected);
+  });
+
+  it('refuses a 73-byte accented password (37 letters) without calling Supabase', async () => {
+    expect(await setNewPassword(`${'é'.repeat(36)}a`)).toEqual({ ok: false, error: PASSWORD_LENGTH_ERROR });
+    expect(updateUser).not.toHaveBeenCalled();
+  });
+
+  it('breached wins when Supabase gives both reasons', async () => {
+    updateUser.mockResolvedValue(weakPassword(['length', 'pwned']));
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: PASSWORD_BREACHED_ERROR });
+  });
+
+  it('weak_password with no reasons list falls back to the length message, not the raw text', async () => {
+    updateUser.mockResolvedValue(weakPassword(undefined));
+    const result = await setNewPassword('a'.repeat(8));
+    expect(result).toEqual({ ok: false, error: PASSWORD_LENGTH_ERROR });
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it('same_password (re-typing the current password) shows the generic message and is reported (AC8 "any other error")', async () => {
+    const err = { name: 'AuthApiError', message: 'New password should be different from the old password.', status: 422, code: 'same_password' };
+    updateUser.mockResolvedValue({ data: { user: null }, error: err });
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: GENERIC_ERROR });
+    expect(reportClientError).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('SetPasswordForm uses setNewPassword (spec 0090 FR5)', () => {
   const form = readFileSync(fileURLToPath(new URL('../components/SetPasswordForm.jsx', import.meta.url)), 'utf8');
   it('saves through setNewPassword and never calls updateUser or shows error.message itself', () => {

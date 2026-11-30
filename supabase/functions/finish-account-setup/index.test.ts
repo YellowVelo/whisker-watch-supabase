@@ -259,7 +259,11 @@ Deno.test('finish-account-setup: refuses without the Terms tick, and refuses bre
     // 40 'é' is 40 characters but 80 UTF-8 bytes; Supabase Auth counts
     // bytes, so it must be refused with our message, not Supabase's (spec 0090).
     const accentedPassword = 'é'.repeat(40);
-    for (const badPassword of [undefined, 'short', 'x'.repeat(73), accentedPassword, 12345678]) {
+    // QA edges: one byte over (36 'é' + 'a' = 37 letters, 73 bytes), a
+    // 4-byte emoji tipping it over (17 paws + 5 = 39 UTF-16 units, 73
+    // bytes), 7 characters (one under), and the empty string.
+    const edgePasswords = ['é'.repeat(36) + 'a', '🐾'.repeat(17) + 'abcde', 'Abc-123', ''];
+    for (const badPassword of [undefined, 'short', 'x'.repeat(73), accentedPassword, ...edgePasswords, 12345678, null]) {
       const body: Record<string, unknown> = { action: 'finish', accepted_terms: true };
       if (badPassword !== undefined) body.password = badPassword;
       const res = await call(body);
@@ -304,6 +308,30 @@ Deno.test('finish-account-setup: accepts an unbreached password of exactly 72 ch
     assertEquals(finish.status, 200);
     assertEquals(finish.json, { finished: true });
     assertEquals(await passwordWorks(email, longPassword), true);
+  } finally {
+    await deleteScratchUser(userId);
+  }
+});
+
+// QA (reviewer's Unverified list): exactly 72 bytes made of multi-byte
+// letters (36 letters of 2 bytes each) passes our byte-counted check AND
+// Supabase's, so the account is finished and the password signs in.
+Deno.test('finish-account-setup: accepts exactly 72 bytes made of 2-byte letters (36 accented letters), spec 0090 QA', async () => {
+  const { userId, email, session } = await createClickedAccount('max-bytes');
+  try {
+    // Random accented letters, so it is never on a breach list.
+    const multiByte = Array.from(crypto.getRandomValues(new Uint8Array(36)), (b) => 'éüñçàøåö'[b % 8]).join('');
+    assertEquals(multiByte.length, 36);
+    assertEquals(new TextEncoder().encode(multiByte).length, MAX_PASSWORD_LENGTH);
+
+    const finish = await callFunction('finish-account-setup', session.access_token, {
+      action: 'finish',
+      password: multiByte,
+      accepted_terms: true,
+    });
+    assertEquals(finish.status, 200, JSON.stringify(finish.json));
+    assertEquals(finish.json, { finished: true });
+    assertEquals(await passwordWorks(email, multiByte), true);
   } finally {
     await deleteScratchUser(userId);
   }
