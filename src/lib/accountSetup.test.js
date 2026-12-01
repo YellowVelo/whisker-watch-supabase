@@ -26,6 +26,8 @@ const {
   GENERIC_ERROR,
   PASSWORD_LENGTH_ERROR,
   PASSWORD_BREACHED_ERROR,
+  SAME_PASSWORD_ERROR,
+  RESET_LINK_EXPIRED_ERROR,
   MIN_PASSWORD_LENGTH,
   MAX_PASSWORD_LENGTH,
   passwordLengthError,
@@ -399,12 +401,41 @@ describe('spec 0090 QA edge cases', () => {
     expect(reportClientError).not.toHaveBeenCalled();
   });
 
-  it('same_password (re-typing the current password) shows the generic message and is reported (AC8 "any other error")', async () => {
+  it('same_password (re-typing the current password) shows the same-password message and is not reported (AC8)', async () => {
     const err = { name: 'AuthApiError', message: 'New password should be different from the old password.', status: 422, code: 'same_password' };
     updateUser.mockResolvedValue({ data: { user: null }, error: err });
-    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: GENERIC_ERROR });
-    expect(reportClientError).toHaveBeenCalledTimes(1);
+    const result = await setNewPassword('a'.repeat(8));
+    expect(result).toEqual({ ok: false, error: SAME_PASSWORD_ERROR });
+    expect(SAME_PASSWORD_ERROR).toBe('Your new password must be different from your current one.');
+    expect(JSON.stringify(result)).not.toContain('different from the old password');
+    expect(reportClientError).not.toHaveBeenCalled();
   });
+
+  it('a missing reset session (AuthSessionMissingError, as auth-js returns it) shows the expired-link message and is not reported (AC8)', async () => {
+    const err = Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError', status: 400, __isAuthError: true });
+    updateUser.mockResolvedValue({ data: { user: null }, error: err });
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: RESET_LINK_EXPIRED_ERROR });
+    expect(RESET_LINK_EXPIRED_ERROR).toBe('This reset link has expired. Please request a new one from the sign-in page.');
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it('a thrown AuthSessionMissingError also shows the expired-link message and is not reported', async () => {
+    updateUser.mockRejectedValue(Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError' }));
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: RESET_LINK_EXPIRED_ERROR });
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it.each(['session_not_found', 'session_expired', 'bad_jwt', 'refresh_token_not_found'])(
+    'server code %s (dead session) shows the expired-link message and is not reported',
+    async (code) => {
+      const err = { name: 'AuthApiError', message: 'Supabase raw text', status: 403, code };
+      updateUser.mockResolvedValue({ data: { user: null }, error: err });
+      const result = await setNewPassword('a'.repeat(8));
+      expect(result).toEqual({ ok: false, error: RESET_LINK_EXPIRED_ERROR });
+      expect(JSON.stringify(result)).not.toContain('Supabase raw text');
+      expect(reportClientError).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('SetPasswordForm uses setNewPassword (spec 0090 FR5)', () => {

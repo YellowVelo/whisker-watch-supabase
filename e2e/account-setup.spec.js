@@ -439,6 +439,8 @@ test.describe('seeded accounts', () => {
       await expect(submit).toBeEnabled({ timeout: 15000 });
       const LENGTH = 'Password must be between 8 and 72 characters';
       const BREACHED = 'This password has appeared in a data breach. Please choose a different password.';
+      const SAME_PASSWORD = 'Your new password must be different from your current one.';
+      const RESET_LINK_EXPIRED = 'This reset link has expired. Please request a new one from the sign-in page.';
       const SUPABASE_TEXT = 'Password is known to be weak and easy to guess, please choose a different one.';
       async function attempt(pw, confirm = pw) {
         await page.getByLabel('Password', { exact: true }).fill(pw);
@@ -472,6 +474,14 @@ test.describe('seeded accounts', () => {
       reply = { status: 500, body: JSON.stringify({ code: 500, error_code: 'unexpected_failure', msg: 'Supabase raw text' }) };
       await attempt('Abcdefgh-1');
       await expect(errorLine).toHaveText(GENERIC_ERROR);
+      // An expired or signed-out reset session: Supabase answers
+      // session_not_found, which auth-js turns into AuthSessionMissingError.
+      reply = { status: 403, body: JSON.stringify({ code: 403, error_code: 'session_not_found', msg: 'Supabase raw text' }) };
+      await attempt('Abcdefgh-1');
+      await expect(errorLine).toHaveText(RESET_LINK_EXPIRED);
+      reply = { status: 403, body: JSON.stringify({ code: 403, error_code: 'session_expired', msg: 'Supabase raw text' }) };
+      await attempt('Abcdefgh-3');
+      await expect(errorLine).toHaveText(RESET_LINK_EXPIRED);
       // Network failure: generic message, the form stays usable.
       await page.unroute('**/auth/v1/user');
       await page.route('**/auth/v1/user', (route) => (route.request().method() === 'PUT' ? route.abort('internetdisconnected') : route.fallback()));
@@ -486,7 +496,7 @@ test.describe('seeded accounts', () => {
       await page.unroute('**/auth/v1/user');
 
       // Real Supabase: re-typing the current password is refused with
-      // code same_password, which AC8 treats as "any other error".
+      // code same_password, shown with its own approved message (AC8).
       const samePassword = page.waitForResponse((res) => res.request().method() === 'PUT' && res.url().includes('/auth/v1/user'));
       await attempt(currentPassword);
       const sameRes = await samePassword;
@@ -495,7 +505,7 @@ test.describe('seeded accounts', () => {
       // Supabase Auth names the field `code` on versioned replies, `error_code` on older ones.
       expect(sameBody.error_code ?? sameBody.code).toBe('same_password');
       await expect(submit).toBeEnabled();
-      await expect(errorLine).toHaveText(GENERIC_ERROR);
+      await expect(errorLine).toHaveText(SAME_PASSWORD);
 
       // Real save: 36 accented letters (72 bytes) is accepted and the page
       // goes to Login; the new password then signs in.
