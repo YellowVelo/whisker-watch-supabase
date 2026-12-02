@@ -294,7 +294,7 @@ Domains: prod is the bare `https://wyskerwatch.com` plus `https://www.wyskerwatc
 | Rate limit for sending emails | **30** an hour |
 | Detect and revoke compromised refresh tokens | **On** |
 | Require current password when updating | **Must stay off** (reset-link users don't know their current password; would break Forgot Password) |
-| Secure password change | **Must stay off** (same reason) |
+| Secure password change | **Keep off** (precaution: it asks people to re-confirm before changing a password, which hasn't been tested with reset links; spec 0090 didn't need it) |
 
 The 12-hour link expiry is a deliberate choice (Lynn, 2026-12-01); Supabase's "OTP expiry exceeds recommended threshold" warning is expected. Saves on these panels have silently failed to stick before (2026-11-29): re-open the panel after saving to confirm. `supabase/tests/auth_settings.test.ts` checks dev in CI (the public settings on any project; the password checks on dev only). Staging and prod are checked by Lynn's dashboard read-back; reading them automatically needs a Supabase account token.
 
