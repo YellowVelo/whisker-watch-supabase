@@ -1,6 +1,6 @@
 # 0091_Standing_Security_Rules_And_Backup_Timer_Specification_v1
 
-**Status:** Draft, waiting for Lynn's review
+**Status:** Approved by Lynn 2026-12-02, as written, with her answers to both Open Questions: Sentry has **not** been emailing her (cause found, FR11), and the timer **also starts the hourly function check** (FR10).
 **Date:** 2026-12-02
 **Punch list:** PA-22, PA-40, PA-63 (bundle B10, "Process, docs and backup timing")
 **Branch:** `claude/spec-0091-b10-security-rules-backup-timer`
@@ -10,8 +10,8 @@
 
 ## Lynn — what I need from you
 
-1. **Review and approve this spec.** Blocks everything below.
-2. **Tell me whether Sentry has been emailing you "missed" alerts for the nightly backup** (Open Question 1). Doesn't block the build.
+1. ~~Review and approve this spec.~~ Approved 2026-12-02.
+2. **Fix the Sentry backup monitor's address** (FR11): Sentry → Monitors → Crons. If `nightly-database-backup` isn't listed, create it with the settings in spec 0084 (schedule `0 8 * * *`, UTC, margin 120 minutes for now, max runtime 20 minutes). Open it, copy the check-in address from its setup/instructions tab, then GitHub → repo → Settings → Secrets and variables → Actions → `SENTRY_CRON_URL` → Update, and paste it. Tell me when done and I'll run a backup by hand to confirm Sentry accepts it. Doesn't block the build, but until it's done nobody is told about a missed backup.
 3. **Create the GitHub key for the backup timer:** GitHub → your profile picture → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Name `wysker-watch-backup-timer`, expiry 1 year, Repository access: *Only select repositories* → `whisker-watch-supabase`, Permissions → Repository → **Actions: Read and write** (nothing else). Copy it. Blocks the timer going live (not the merge).
 4. **Put that key into Cloudflare** by running this in the repo folder and pasting the key when asked (I never handle it):
    `npx wrangler secret put GITHUB_DISPATCH_TOKEN --config workers/backup-timer/wrangler.jsonc`
@@ -42,6 +42,9 @@
 - **FR3.** Starting a backup by hand still works exactly as today.
 - **FR4.** The backup docs state the real start times and how a missed night is noticed.
 
+- **FR10 (Lynn, 2026-12-02).** The timer also starts the hourly Edge Function startup check at :07 past every hour. GitHub's own hourly schedule stays as a fallback; an occasional extra check is harmless (it only sends OPTIONS requests).
+- **FR11 (found 2026-12-02).** The backup's Sentry check-ins actually reach Sentry. Today every check-in gets "404 Not Found" (seen in the 2026-12-01 manual run's log): the saved `SENTRY_CRON_URL` is wrong, or the monitor doesn't exist. The workflow's `|| true` hides this, so no missed-backup email was ever possible. Fix: Lynn re-copies the address (her list, item 2). And a failed check-in now shows as a yellow warning on the run (GitHub `::warning::`), still never failing the backup itself.
+
 **Standing security rules (PA-22)**
 - **FR5.** Every new or changed access rule, database function or Edge Function ships with a test proving a logged-out visitor, a signed-in stranger and the wrong role are refused, not only that the right person is allowed. This applies to NORMAL and PROTECTED work alike.
 - **FR6.** New security tests run against a realistic household: a primary owner, two co-owners, a sitter on an open sit, a stranger, real records (check-in, weight, vaccination, medication) and a real uploaded file.
@@ -59,6 +62,8 @@
 - **AC4 (FR2).** Given two backup runs are started at once, then the second waits for the first instead of overlapping (one at a time per workflow).
 - **AC5 (FR3).** Given someone presses "Run workflow" by hand, then the backup always runs in full, even if one ran earlier that day.
 - **AC6 (FR1).** Given the timer's key is missing or rejected, when it fires, then it records an error in Cloudflare's logs and does not retry in a loop.
+- **AC6b (FR10).** Given the timer is deployed, then `function-health` runs start at :07–:12 past each hour (event "workflow_dispatch"), 24 a day.
+- **AC6c (FR11).** Given the check-in address is wrong, when a backup runs, then the run shows a warning naming the failed Sentry check-in and the backup still succeeds. Given Lynn has fixed the address, a hand-run backup's check-ins return success (no warning).
 - **AC7 (FR5, FR8).** `0011` states the widened stranger-test rule, and `code-reviewer.md` lists a missing stranger test as a FAIL for any task.
 - **AC8 (FR6).** `realistic_household.test.ts` builds the household, then proves: the stranger and a logged-out visitor see none of its pet, records or file; each co-owner sees all of them; the sitter sees the pet and check-ins during the open sit but not medications or the document. It cleans up after itself and signs in each scratch user once.
 - **AC9 (FR7).** Given dev's current state, the CI scanner step passes. Given an unaccepted warning (proved by running the checker on a saved sample with one extra warning), it fails and names the warning.
@@ -84,8 +89,8 @@ None. No screens change.
 ## Technical Spec
 
 - **Schema:** none. No migration.
-- **Backup timer (`workers/backup-timer/`):** its own `wrangler.jsonc` (name `wysker-watch-backup-timer`, `triggers.crons: ["0 8 * * *", "15 8 * * *"]`, no routes), `src/index.js` with a `scheduled(event, env)` handler mapping each cron to its workflow file, then `POST https://api.github.com/repos/YellowVelo/whisker-watch-supabase/actions/workflows/<file>/dispatches` with body `{"ref":"main"}`, headers `Authorization: Bearer ${env.GITHUB_DISPATCH_TOKEN}`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: wysker-watch-backup-timer`. Anything other than 204 → `throw` (shows in Cloudflare logs; Cloudflare doesn't retry scheduled events). Exclude the folder from the app's Vite build, ESLint and Vitest config as needed. Deployed with `npx wrangler deploy --config workers/backup-timer/wrangler.jsonc` (Claude runs it after Lynn adds the secret). Before building, confirm the account's cron-trigger allowance on the Free plan covers 2 more.
-- **Workflows (`db-backup.yml`, `storage-backup.yml`):** add `concurrency: { group: <name>, cancel-in-progress: false }`. Move the `schedule` cron to a later off-peak fallback (`37 12 * * *` and `52 12 * * *`). First step, only when `github.event_name == 'schedule'`: ask the Actions API (with `GITHUB_TOKEN`, `permissions: actions: read`) whether this workflow had a **successful** run created in the last 20 hours; if so, end the job successfully and say so. The Sentry check-in steps run only when the backup actually runs, so a skipped fallback never reports a second "ok". Manual runs never skip.
+- **Backup timer (`workers/backup-timer/`):** its own `wrangler.jsonc` (name `wysker-watch-backup-timer`, `triggers.crons: ["0 8 * * *", "15 8 * * *", "7 * * * *"]`, no routes; the third starts `function-health.yml`, FR10), `src/index.js` with a `scheduled(event, env)` handler mapping each cron to its workflow file, then `POST https://api.github.com/repos/YellowVelo/whisker-watch-supabase/actions/workflows/<file>/dispatches` with body `{"ref":"main"}`, headers `Authorization: Bearer ${env.GITHUB_DISPATCH_TOKEN}`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: wysker-watch-backup-timer`. Anything other than 204 → `throw` (shows in Cloudflare logs; Cloudflare doesn't retry scheduled events). Exclude the folder from the app's Vite build, ESLint and Vitest config as needed. Deployed with `npx wrangler deploy --config workers/backup-timer/wrangler.jsonc` (Claude runs it after Lynn adds the secret). Before building, confirm the account's cron-trigger allowance on the Free plan covers 2 more.
+- **Workflows (`db-backup.yml`, `storage-backup.yml`):** add `concurrency: { group: <name>, cancel-in-progress: false }`. Move the `schedule` cron to a later off-peak fallback (`37 12 * * *` and `52 12 * * *`). First step, only when `github.event_name == 'schedule'`: ask the Actions API (with `GITHUB_TOKEN`, `permissions: actions: read`) whether this workflow had a **successful** run created in the last 20 hours; if so, end the job successfully and say so. The Sentry check-in steps run only when the backup actually runs, so a skipped fallback never reports a second "ok". Manual runs never skip. Sentry check-in steps (FR11): keep `|| true` so a Sentry problem never fails the backup, but on curl failure print `::warning::Sentry check-in (<status>) failed` (never the address). `function-health.yml` is unchanged except that it already accepts `workflow_dispatch`.
 - **Scanner:** `scripts/security-scan/check-advisors.mjs` reads `supabase db advisors -o json` output, loads `supabase/security-advisor-accepted.json` (`[{ "cache_key": "...", "reason": "..." }]`), prints INFO, fails on ERROR or any WARN whose `cache_key` isn't accepted, refuses entries with an empty reason, and lists accepted entries that no longer appear (warning only). CI: new step in the Edge Function job, `npx supabase db advisors --db-url "$DEV_SUPABASE_DB_URL" --type security --level info -o json | node scripts/security-scan/check-advisors.mjs`. If the secret is unset the step says so and fails (so a missing secret can't look like "clean"). `env-diff.mjs`: run the same check per project through its existing linked temp folders, report as R6. Starting accepted list: the 10 `authenticated_security_definer_function_executable` helpers (reason: migration 0059, called by access rules as the signed-in user) and `auth_otp_long_expiry` (reason: spec 0090, 12-hour links). Note the Auth-setting warnings appear only through the linked check, not `--db-url`.
 - **Test household:** `buildRealisticHousehold()` and `cleanupHousehold()` added to `supabase/functions/_shared/testHelpers.ts`, reusing the claim paths used today (`claim_pending_co_owner_invites`, `claim_pending_sitter_invites`), records written as the owner, a small file uploaded to the owner's own folder in `uploads` and linked as a pet photo and a `pet_documents` row. Pets are removed with the `delete-pet`-compatible admin cleanup the other tests use.
 - **Docs:** `0011` gets a "Standing security rules" section (FR5–FR7, and "adding to the accepted list is PROTECTED"). `code-reviewer.md` gets the check. `0006` §11 lists R6 and the CI step. `requirements-database-backups.md` gets real times, the timer and fallback, and the hand-run instructions. CLAUDE.md: line 6 fix, plus a short Backups note on the timer. `QA_Test_Plan.md` gets this spec's cases. Launch Plan: PA-22/40/63 marked done after merge.
@@ -102,12 +107,11 @@ None. No screens change.
 
 ## Non-Goals
 
-- Moving the hourly function check or the restore drill onto the timer (Open Question 2).
+- Moving the quarterly restore drill onto the timer.
 - Switching the existing security tests to the new household (Lynn's choice).
 - Fixing the 10 accepted scanner warnings; they're deliberate.
 - Changing what the backups contain or how long they're kept.
 
 ## Open Questions
 
-1. **Has Sentry been emailing you "missed" alerts?** With a 120-minute margin and runs starting 8+ hours late, it should have emailed you every morning since at least 2026-11-18, and every day since 2026-11-28. If it hasn't, the monitor or its alert isn't working, and I'll check it as part of this spec.
-2. **Should the timer also start the hourly function check and the quarterly restore drill?** It's two more lines each, but uses up more of the free plan's cron allowance. My recommendation: add the hourly check (it went from 24 runs a day to 2–3, so it mostly isn't watching); leave the quarterly drill, which has slack.
+None. Answered 2026-12-02: (1) Sentry has not been emailing Lynn; the 404 on every check-in explains it (FR11). (2) The timer also starts the hourly check (FR10); the quarterly restore drill stays on GitHub's schedule.
