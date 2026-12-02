@@ -195,10 +195,9 @@ Deno.test({
 });
 
 // QA: what Supabase answers when the new password equals the current one.
-// setNewPassword() (src/lib/accountSetup.js) shows GENERIC_ERROR for any code
-// other than weak_password and reports it to Sentry, so this is what a person
-// who re-types their current password on the reset page sees (spec 0090 AC8
-// "any other error"). Recorded here so a change in Supabase's code is noticed.
+// setNewPassword() (src/lib/accountSetup.js) maps this code to
+// SAME_PASSWORD_ERROR and does not report it to Sentry (spec 0090 AC8).
+// Recorded here so a change in Supabase's code is noticed.
 Deno.test({
   name: 'QA: re-saving the current password on a reset link is refused with code same_password',
   ignore: AC2_SKIP !== null,

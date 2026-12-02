@@ -57,7 +57,7 @@
 
 **Errors**
 - Passwords don't match: *"Passwords do not match"* (existing).
-- Too short/long: *"Password must be between 8 and 128 characters"* (existing server text).
+- Too short/long: *"Password must be between 8 and 128 characters"* (existing server text). (Changed to "8 and 72" by spec 0090: 72 bytes is Supabase's own limit.)
 - Breached: *"This password has appeared in a data breach. Please choose a different password."* (existing server text).
 - Anything else: *"Something went wrong. Please try again."* (the app's standard text).
 

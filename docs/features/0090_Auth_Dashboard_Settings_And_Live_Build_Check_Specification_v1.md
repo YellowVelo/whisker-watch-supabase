@@ -1,6 +1,8 @@
 # 0090_Auth_Dashboard_Settings_And_Live_Build_Check_Specification_v1
 
-**Status:** Approved by Lynn 2026-11-29, as written, including the new length wording ("Password must be between 8 and 72 characters"). Earlier the same day: Lynn approved the reset-page wording (FR5) and asked for one strict password rule on every path (FR2 rewritten; max length now 72, see item 8).
+**Status:** Built 2026-11-29 to 2026-12-01. Every task passed code review (T1 after one fix round), QA passed, final whole-branch review PASS. Dashboard settings confirmed by Lynn on all 3 projects 2026-12-01; dev proven by `supabase/tests/auth_settings.test.ts` (5/5). PA-42: prod verified serving `d8888ae` on 2026-11-29. PR, merge and deploy details to be added after they happen.
+
+Approved by Lynn 2026-11-29, as written, including the new length wording ("Password must be between 8 and 72 characters"). Earlier the same day: Lynn approved the reset-page wording (FR5) and asked for one strict password rule on every path (FR2 rewritten; max length now 72, see item 8).
 **Date:** 2026-11-29
 **Punch list:** PA-19, PA-30, PA-41, PA-42 (bundle B01, "Dashboard settings and checks")
 **Branch:** `claude/spec-0090-auth-dashboard-settings` (to be cut from `main` at `076c769` once approved)

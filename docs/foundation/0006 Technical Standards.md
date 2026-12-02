@@ -281,6 +281,23 @@ Exit codes: `0` clean, `1` differences or a broken rule, `2` a project couldn't 
 
 Domains: prod is the bare `https://wyskerwatch.com` plus `https://www.wyskerwatch.com`; dev is `http://localhost:5173`; staging uses its own address. Prod lists no `localhost` and no broad wildcards (spec 0069). **Rule:** any new `redirectTo` in code is added to this table and to all three dashboards in the same change. `supabase/tests/password_reset_redirect.test.ts` checks `/reset-password` on dev in CI; run it by hand against staging/prod with that project's keys and `RESET_REDIRECT_BASE`.
 
+**Password rule and Supabase Auth settings (dashboard, not in the repo)** (added 2026-12-01, spec 0090). **One password rule everywhere:** 8 to 72 characters, with the maximum counted in UTF-8 bytes (Supabase's own limit, so accented letters and emoji count 2–4 each), and not found in a known data breach. New accounts are checked by `finish-account-setup` (`_shared/passwordPolicy.ts`); the reset page by `setNewPassword()` in `src/lib/accountSetup.js` plus the dashboard settings below. The app's and server's limits and wording are kept identical by tests. Every project must have:
+
+| Setting (Authentication → …) | Value |
+|---|---|
+| Allow new users to sign up (Supabase's own sign-up; ours goes through the `sign-up` function) | **Off** |
+| Confirm email | **On** |
+| Secure email change | **On** |
+| Minimum password length | **8** |
+| Prevent use of leaked passwords | **On** |
+| Email OTP Expiration (link expiry) | **43200** seconds (12 hours) |
+| Rate limit for sending emails | **30** an hour |
+| Detect and revoke compromised refresh tokens | **On** |
+| Require current password when updating | **Must stay off** (reset-link users don't know their current password; would break Forgot Password) |
+| Secure password change | **Must stay off** (same reason) |
+
+The 12-hour link expiry is a deliberate choice (Lynn, 2026-12-01); Supabase's "OTP expiry exceeds recommended threshold" warning is expected. Saves on these panels have silently failed to stick before (2026-11-29): re-open the panel after saving to confirm. `supabase/tests/auth_settings.test.ts` checks dev in CI (the public settings on any project; the password checks on dev only). Staging and prod are checked by Lynn's dashboard read-back; reading them automatically needs a Supabase account token.
+
 **Auth emails go through Supabase's custom SMTP, not `sendEmail.ts`** (added 2026-11-21, spec 0074). Password-reset emails are sent by Supabase Auth itself, through Resend's SMTP (`smtp.resend.com`, sender `Wysker Watch <no-reply@wyskerwatch.com>`, one Resend API key per project), on all three projects. Before 2026-11-21, prod used Supabase's built-in mailer, which only delivers to Supabase team members. The Reset Password template in each dashboard is a rendered copy of `supabase/functions/_shared/email/templates/password-reset.ts` (via `layout.ts`, link `{{ .ConfirmationURL }}`); change both together. The app's test-account email suppression doesn't apply to these emails.
 
 **Spec 0080 deploy order and type check (added 2026-11-24).** Migration `0060` must be on a project before `ask-vet-assistant` is deployed there, or every AI request is refused (503). CI now runs `deno check --node-modules-dir=none` on every function and test; keep it at 0 errors.
