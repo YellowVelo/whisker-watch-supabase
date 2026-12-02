@@ -407,4 +407,116 @@ test.describe('seeded accounts', () => {
       await deleteUser(userId);
     }
   });
+
+  // Spec 0090 FR5/AC8: the reset page (Set New Password) checks the length
+  // itself and shows the app's approved wording, never Supabase's. The
+  // recovery session is made the way a reset-link click makes one (a
+  // redeemed recovery link), then handed to the page, so no email is sent.
+  // Supabase's breached refusal depends on dev's dashboard setting, so it
+  // is played back with page.route here; the real refusal is checked by
+  // supabase/tests/auth_settings.test.ts (AC2).
+  test('Set New Password: length checked before calling Supabase, approved wording for every refusal, a 72-byte accented password saves (spec 0090 AC8)', async ({ page }) => {
+    const { email, password: currentPassword, userId } = await createPasswordAccount('reset');
+    try {
+      const tokenHash = await mintRecoveryLink(email);
+      const anon = createClient(SUPABASE_URL, process.env.VITE_SUPABASE_ANON_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data: redeemed, error: redeemError } = await anon.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' });
+      if (redeemError || !redeemed?.session) throw new Error(`verifyOtp recovery failed: ${redeemError?.message}`);
+      const storageKey = `sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token`;
+
+      await page.goto('/reset-password');
+      await page.evaluate(([key, session]) => window.localStorage.setItem(key, JSON.stringify(session)), [storageKey, redeemed.session]);
+      await page.reload();
+      await expect(page.getByRole('heading', { name: 'Set New Password' })).toBeVisible({ timeout: 15000 });
+
+      const passwordSaves = [];
+      page.on('request', (req) => {
+        if (req.method() === 'PUT' && req.url().includes('/auth/v1/user')) passwordSaves.push(req.url());
+      });
+      const submit = page.getByRole('button', { name: 'Reset Password' });
+      await expect(submit).toBeEnabled({ timeout: 15000 });
+      const LENGTH = 'Password must be between 8 and 72 characters';
+      const BREACHED = 'This password has appeared in a data breach. Please choose a different password.';
+      const SAME_PASSWORD = 'Your new password must be different from your current one.';
+      const RESET_LINK_EXPIRED = 'This reset link has expired. Please request a new one from the sign-in page.';
+      const SUPABASE_TEXT = 'Password is known to be weak and easy to guess, please choose a different one.';
+      async function attempt(pw, confirm = pw) {
+        await page.getByLabel('Password', { exact: true }).fill(pw);
+        await page.getByLabel('Confirm Password').fill(confirm);
+        await submit.click();
+      }
+      const errorLine = page.locator('form p.text-destructive');
+
+      // Too short, too long (ASCII, and 37 accented letters = 73 bytes):
+      // the length message, and Supabase is never called.
+      for (const pw of ['Abc-123', 'a'.repeat(73), `${'é'.repeat(36)}a`]) {
+        await attempt(pw);
+        await expect(errorLine).toHaveText(LENGTH);
+      }
+      await attempt('Abc-12345', 'Abc-12346');
+      await expect(errorLine).toHaveText('Passwords do not match');
+      expect(passwordSaves).toHaveLength(0);
+
+      // Supabase's own refusals, played back: approved wording only.
+      const weakBody = (reasons) => JSON.stringify({ code: 422, error_code: 'weak_password', msg: SUPABASE_TEXT, weak_password: { reasons } });
+      let reply = { status: 422, body: weakBody(['pwned']) };
+      await page.route('**/auth/v1/user', async (route) => {
+        if (route.request().method() !== 'PUT') return route.fallback();
+        await route.fulfill({ status: reply.status, contentType: 'application/json', body: reply.body });
+      });
+      await attempt('password123');
+      await expect(errorLine).toHaveText(BREACHED);
+      reply = { status: 422, body: weakBody(['length']) };
+      await attempt('Abcdefgh-1');
+      await expect(errorLine).toHaveText(LENGTH);
+      reply = { status: 500, body: JSON.stringify({ code: 500, error_code: 'unexpected_failure', msg: 'Supabase raw text' }) };
+      await attempt('Abcdefgh-1');
+      await expect(errorLine).toHaveText(GENERIC_ERROR);
+      // An expired or signed-out reset session: Supabase answers
+      // session_not_found, which auth-js turns into AuthSessionMissingError.
+      reply = { status: 403, body: JSON.stringify({ code: 403, error_code: 'session_not_found', msg: 'Supabase raw text' }) };
+      await attempt('Abcdefgh-1');
+      await expect(errorLine).toHaveText(RESET_LINK_EXPIRED);
+      reply = { status: 403, body: JSON.stringify({ code: 403, error_code: 'session_expired', msg: 'Supabase raw text' }) };
+      await attempt('Abcdefgh-3');
+      await expect(errorLine).toHaveText(RESET_LINK_EXPIRED);
+      // Network failure: generic message, the form stays usable.
+      await page.unroute('**/auth/v1/user');
+      await page.route('**/auth/v1/user', (route) => (route.request().method() === 'PUT' ? route.abort('internetdisconnected') : route.fallback()));
+      const failed = page.waitForEvent('requestfailed', (req) => req.method() === 'PUT' && req.url().includes('/auth/v1/user'));
+      await attempt('Abcdefgh-2');
+      await failed;
+      await expect(submit).toBeEnabled();
+      await expect(errorLine).toHaveText(GENERIC_ERROR);
+      await expect(page.getByText(SUPABASE_TEXT)).toHaveCount(0);
+      await expect(page.getByText('Supabase raw text')).toHaveCount(0);
+      await expect(page).toHaveURL('/reset-password');
+      await page.unroute('**/auth/v1/user');
+
+      // Real Supabase: re-typing the current password is refused with
+      // code same_password, shown with its own approved message (AC8).
+      const samePassword = page.waitForResponse((res) => res.request().method() === 'PUT' && res.url().includes('/auth/v1/user'));
+      await attempt(currentPassword);
+      const sameRes = await samePassword;
+      expect(sameRes.status()).toBe(422);
+      const sameBody = await sameRes.json();
+      // Supabase Auth names the field `code` on versioned replies, `error_code` on older ones.
+      expect(sameBody.error_code ?? sameBody.code).toBe('same_password');
+      await expect(submit).toBeEnabled();
+      await expect(errorLine).toHaveText(SAME_PASSWORD);
+
+      // Real save: 36 accented letters (72 bytes) is accepted and the page
+      // goes to Login; the new password then signs in.
+      const accented = Array.from(crypto.getRandomValues(new Uint8Array(36)), (b) => 'éüñçàøåö'[b % 8]).join('');
+      await attempt(accented);
+      await expect(page).toHaveURL('/login', { timeout: 20000 });
+      const { data: signedIn, error: signInError } = await anon.auth.signInWithPassword({ email, password: accented });
+      expect(signInError).toBeNull();
+      expect(signedIn?.session).toBeTruthy();
+    } finally {
+      await deleteUser(userId);
+    }
+  });
 });

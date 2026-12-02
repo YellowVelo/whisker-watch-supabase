@@ -4,10 +4,13 @@
 
 export const MIN_PASSWORD_LENGTH = 8;
 // 72, not more (spec 0090, FR2): Supabase Auth itself refuses any password
-// over 72 characters ("Password cannot be longer than 72 characters",
-// tested on dev 2026-11-29), so a longer limit here would let a password
-// pass our check and then fail at Supabase with its own wording. The app's
-// copy (src/lib/accountSetup.js) is kept equal by accountSetup.test.js.
+// over 72 bytes ("Password cannot be longer than 72 characters", tested on
+// dev 2026-11-29). It counts UTF-8 bytes, not letters: an accented letter
+// takes 2 bytes and an emoji up to 4, so 40 'é' (80 bytes) is refused. The
+// upper bound here is therefore checked in bytes, so nothing passes our
+// check and then fails at Supabase with its own wording. The minimum stays
+// a letter count. The app's copy (src/lib/accountSetup.js) is kept equal
+// by accountSetup.test.js.
 export const MAX_PASSWORD_LENGTH = 72;
 
 export const PASSWORD_LENGTH_ERROR =
@@ -15,11 +18,15 @@ export const PASSWORD_LENGTH_ERROR =
 export const PASSWORD_BREACHED_ERROR =
   'This password has appeared in a data breach. Please choose a different password.';
 
-// Returns the length error text if `password` isn't a string of 8 to 72
-// characters, otherwise null. Rejects the request's own shape only, so
+// Returns the length error text if `password` isn't a string of at least
+// 8 characters and at most 72 UTF-8 bytes, otherwise null. Rejects the request's own shape only, so
 // it's never an account-enumeration concern.
 export function passwordLengthError(password: unknown): string | null {
-  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+  if (
+    typeof password !== 'string' ||
+    password.length < MIN_PASSWORD_LENGTH ||
+    new TextEncoder().encode(password).length > MAX_PASSWORD_LENGTH
+  ) {
     return PASSWORD_LENGTH_ERROR;
   }
   return null;
