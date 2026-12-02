@@ -2,9 +2,33 @@ name: Database Backup
 
 on:
   schedule:
-    # 08:00 UTC daily (~3-4am US Eastern depending on DST)
-    - cron: '0 8 * * *'
-  workflow_dispatch: {}
+    # Fallback only (spec 0091, FR2). The backup timer Worker
+    # (workers/backup-timer/) starts this workflow at 08:00 UTC every day,
+    # because GitHub's own scheduler runs hours late or not at all. This later,
+    # off-peak schedule still gets a backup if the timer fails; it skips itself
+    # when a backup already succeeded in the last 20 hours.
+    - cron: '37 12 * * *'
+  workflow_dispatch:
+    inputs:
+      # Test-only (spec 0091, AC2/AC3). Leave both alone for a normal hand run,
+      # which always runs the full backup (AC5).
+      simulate_schedule:
+        description: 'Test only: act like the fallback schedule (skip if a backup already succeeded recently)'
+        type: boolean
+        default: false
+      skip_window_hours:
+        description: 'Test only: with simulate_schedule, how many hours back to look for a successful backup'
+        type: string
+        default: '20'
+
+# One backup at a time (spec 0091, AC4): a second run waits for the first.
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
 
 jobs:
   backup:
@@ -16,7 +40,47 @@ jobs:
       # Never echo this value to the log.
       SENTRY_CRON_URL: ${{ secrets.SENTRY_CRON_URL }}
     steps:
+      # Spec 0091, FR2: the fallback schedule does nothing if a backup already
+      # succeeded recently. Only a run that counts as scheduled can skip; a hand
+      # run always does the full backup. If GitHub can't be asked, back up anyway.
+      - name: 'Skip if a backup already ran'
+        id: skipcheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_SCHEDULED: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.simulate_schedule == true) }}
+          WINDOW_HOURS: ${{ inputs.skip_window_hours }}
+          WORKFLOW_FILE: db-backup.yml
+          BACKUP_STEP: Run backup
+        run: |
+          if [ "$IS_SCHEDULED" != "true" ]; then
+            echo "Not a scheduled run: running the full backup."
+            echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          hours="${WINDOW_HOURS:-20}"
+          case "$hours" in ''|*[!0-9]*) echo "::warning::skip_window_hours '$hours' is not a whole number; using 20"; hours=20 ;; esac
+          since=$(date -u -d "-${hours} hours" +%Y-%m-%dT%H:%M:%SZ)
+          # Successful runs of this workflow created since then, not counting this one.
+          if ! runs=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_FILE/runs" \
+              -f status=success -f "created=>=$since" -f per_page=50 \
+              --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id"); then
+            echo "::warning::Couldn't check earlier runs; running the full backup to be safe."
+            echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # A run that skipped itself is also "successful", so only count runs
+          # whose backup step actually ran and succeeded.
+          for id in $runs; do
+            did=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+              --jq "[.jobs[].steps[]? | select(.name == \"$BACKUP_STEP\" and .conclusion == \"success\")] | length") || continue
+            if [ "${did:-0}" -gt 0 ]; then
+              echo "Skipping: a backup already succeeded in run $id (within the last $hours hours). Nothing was dumped, uploaded or deleted."
+              echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          done
+          echo "No successful backup in the last $hours hours: running the full backup."
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
       - name: 'Sentry check-in: in progress'
+        if: steps.skipcheck.outputs.skip != 'true'
         env:
           CHECKIN_STATUS: in_progress
         run: |
@@ -26,12 +90,19 @@ jobs:
               *\?*) url="${SENTRY_CRON_URL}&" ;;
               *) url="${SENTRY_CRON_URL%/}/?" ;;
             esac
-            curl -fsS --max-time 10 -o /dev/null "${url}status=${CHECKIN_STATUS}" || true
+            # Never fails the backup, but a failed check-in shows as a warning
+            # (spec 0091, FR11). curl's own errors are hidden: they can name the host.
+            code=$(curl -fs --max-time 10 -o /dev/null -w '%{http_code}' "${url}status=${CHECKIN_STATUS}" 2>/dev/null) || {
+              echo "::warning::Sentry check-in (${CHECKIN_STATUS}) failed"
+              echo "Sentry check-in reply: HTTP ${code:-000}"
+            } || true
           fi
 
       - uses: actions/checkout@v4
+        if: steps.skipcheck.outputs.skip != 'true'
 
       - name: Install postgresql-client 17
+        if: steps.skipcheck.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y curl ca-certificates gnupg
@@ -43,6 +114,7 @@ jobs:
           echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
 
       - name: Run backup
+        if: steps.skipcheck.outputs.skip != 'true'
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
@@ -52,11 +124,12 @@ jobs:
           R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
         run: bash scripts/backup-db.sh
 
-      # Runs after success, failure or a step timeout. If the whole job hits
-      # timeout-minutes and GitHub cancels it before this step can finish,
+      # Runs after success, failure or a step timeout, but not when the run
+      # skipped itself (a skip must not report a second "ok"). If the whole job
+      # hits timeout-minutes and GitHub cancels it before this step can finish,
       # Sentry's monitor max-runtime / missed-check-in detection reports it.
       - name: 'Sentry check-in: result'
-        if: always()
+        if: always() && steps.skipcheck.outputs.skip != 'true'
         env:
           CHECKIN_STATUS: ${{ job.status == 'success' && 'ok' || 'error' }}
         run: |
@@ -66,5 +139,10 @@ jobs:
               *\?*) url="${SENTRY_CRON_URL}&" ;;
               *) url="${SENTRY_CRON_URL%/}/?" ;;
             esac
-            curl -fsS --max-time 10 -o /dev/null "${url}status=${CHECKIN_STATUS}" || true
+            # Never fails the backup, but a failed check-in shows as a warning
+            # (spec 0091, FR11). curl's own errors are hidden: they can name the host.
+            code=$(curl -fs --max-time 10 -o /dev/null -w '%{http_code}' "${url}status=${CHECKIN_STATUS}" 2>/dev/null) || {
+              echo "::warning::Sentry check-in (${CHECKIN_STATUS}) failed"
+              echo "Sentry check-in reply: HTTP ${code:-000}"
+            } || true
           fi

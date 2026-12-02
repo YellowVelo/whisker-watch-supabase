@@ -2,24 +2,88 @@ name: Storage Backup
 
 on:
   schedule:
-    # 08:15 UTC daily — 15 minutes after db-backup.yml's 08:00 UTC run,
-    # so the two jobs never contend for R2 access at the same instant.
-    - cron: '15 8 * * *'
+    # Fallback only (spec 0091, FR2). The backup timer Worker
+    # (workers/backup-timer/) starts this workflow at 08:15 UTC every day,
+    # 15 minutes after the database backup, because GitHub's own scheduler runs
+    # hours late or not at all. This later, off-peak schedule (15 minutes after
+    # db-backup.yml's 12:37 fallback) still gets a backup if the timer fails;
+    # it skips itself when a backup already succeeded in the last 20 hours.
+    - cron: '52 12 * * *'
   workflow_dispatch:
     inputs:
       allow_large_prune:
         description: 'Allow moving more than half of the backup to deleted/ (spec 0075 safety stop)'
         type: boolean
         default: false
+      # Test-only (spec 0091, AC2/AC3). Leave both alone for a normal hand run,
+      # which always runs the full backup (AC5).
+      simulate_schedule:
+        description: 'Test only: act like the fallback schedule (skip if a backup already succeeded recently)'
+        type: boolean
+        default: false
+      skip_window_hours:
+        description: 'Test only: with simulate_schedule, how many hours back to look for a successful backup'
+        type: string
+        default: '20'
+
+# One backup at a time (spec 0091, AC4): a second run waits for the first.
+concurrency:
+  group: storage-backup
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
 
 jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # Spec 0091, FR2: the fallback schedule does nothing if a backup already
+      # succeeded recently. Only a run that counts as scheduled can skip; a hand
+      # run always does the full backup. If GitHub can't be asked, back up anyway.
+      - name: 'Skip if a backup already ran'
+        id: skipcheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_SCHEDULED: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.simulate_schedule == true) }}
+          WINDOW_HOURS: ${{ inputs.skip_window_hours }}
+          WORKFLOW_FILE: storage-backup.yml
+          BACKUP_STEP: Run storage backup
+        run: |
+          if [ "$IS_SCHEDULED" != "true" ]; then
+            echo "Not a scheduled run: running the full backup."
+            echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          hours="${WINDOW_HOURS:-20}"
+          case "$hours" in ''|*[!0-9]*) echo "::warning::skip_window_hours '$hours' is not a whole number; using 20"; hours=20 ;; esac
+          since=$(date -u -d "-${hours} hours" +%Y-%m-%dT%H:%M:%SZ)
+          # Successful runs of this workflow created since then, not counting this one.
+          if ! runs=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_FILE/runs" \
+              -f status=success -f "created=>=$since" -f per_page=50 \
+              --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id"); then
+            echo "::warning::Couldn't check earlier runs; running the full backup to be safe."
+            echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # A run that skipped itself is also "successful", so only count runs
+          # whose backup step actually ran and succeeded.
+          for id in $runs; do
+            did=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+              --jq "[.jobs[].steps[]? | select(.name == \"$BACKUP_STEP\" and .conclusion == \"success\")] | length") || continue
+            if [ "${did:-0}" -gt 0 ]; then
+              echo "Skipping: a backup already succeeded in run $id (within the last $hours hours). Nothing was copied, moved or deleted."
+              echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          done
+          echo "No successful backup in the last $hours hours: running the full backup."
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        if: steps.skipcheck.outputs.skip != 'true'
 
       - name: Run storage backup
+        if: steps.skipcheck.outputs.skip != 'true'
         env:
           SUPABASE_STORAGE_S3_ACCESS_KEY_ID: ${{ secrets.SUPABASE_STORAGE_S3_ACCESS_KEY_ID }}
           SUPABASE_STORAGE_S3_SECRET_ACCESS_KEY: ${{ secrets.SUPABASE_STORAGE_S3_SECRET_ACCESS_KEY }}
