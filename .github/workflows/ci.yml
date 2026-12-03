@@ -61,6 +61,27 @@ jobs:
             supabase/functions/*/*.test.ts \
             supabase/tests/*.ts
 
+      # Spec 0091 (FR7): Supabase's security scanner on dev. Any error
+      # fails; any warning fails unless it's on
+      # supabase/security-advisor-accepted.json with a written reason
+      # (adding to that list is PROTECTED work). --db-url can't see Auth
+      # settings, so --db-url-mode skips "linked_only" entries when listing
+      # accepted entries no longer seen. pipefail: a failed scan can't pipe
+      # empty output into a pass (the checker also fails on empty input).
+      # The URL is passed only through the environment, never printed.
+      - name: Security scanner (spec 0091)
+        env:
+          DEV_SUPABASE_DB_URL: ${{ secrets.DEV_SUPABASE_DB_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${DEV_SUPABASE_DB_URL:-}" ]; then
+            echo "::error::The DEV_SUPABASE_DB_URL secret is not set, so the security scanner can't run. Add it in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          npx --yes supabase@2.109.1 db advisors --db-url "$DEV_SUPABASE_DB_URL" --type security --level info -o json \
+            | node scripts/security-scan/check-advisors.mjs --db-url-mode
+
       - name: Run delete-pet / delete-account integration tests
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_DEV_URL }}

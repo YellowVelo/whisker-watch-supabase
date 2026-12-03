@@ -1,0 +1,47 @@
+[
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_caller_owns_every_pet_p_pet_ids uuid[]",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_caller_owns_pet_sit_p_pet_sit_id uuid",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_claim_pending_co_owner_invites_",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_claim_pending_sitter_invites_",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_is_pet_owner_p_pet_id uuid, p_user_id uuid",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_is_pet_sit_sitter_p_pet_sit_id uuid, p_user_id uuid",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_is_pet_sitter_p_pet_id uuid, p_user_id uuid",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_is_primary_pet_owner_p_pet_id uuid, p_user_id uuid",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_pet_in_sit_p_pet_sit_id uuid, p_pet_id uuid",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "authenticated_security_definer_function_executable_public_pet_sit_is_open_p_pet_sit_id uuid",
+    "reason": "migration 0059: called by access rules as the signed-in user"
+  },
+  {
+    "cache_key": "auth_otp_long_expiry",
+    "reason": "spec 0090 chose 12-hour email links",
+    "linked_only": true
+  }
+]

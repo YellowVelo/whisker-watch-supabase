@@ -1,0 +1,204 @@
+// Spec 0091 (FR7, AC9, AC11): check Supabase's security scanner output
+// against the accepted-warnings list.
+//
+// Usage:
+//   npx supabase db advisors --linked --type security --level info -o json \
+//     | node scripts/security-scan/check-advisors.mjs
+//   node scripts/security-scan/check-advisors.mjs advisors.json
+//   ... | node scripts/security-scan/check-advisors.mjs --db-url-mode
+//
+// Options:
+//   --db-url-mode      the scan was run with --db-url, which can't see Auth
+//                      settings; accepted entries marked "linked_only" are
+//                      not listed as "no longer seen" in this mode
+//   --accepted <path>  use a different accepted list (default:
+//                      supabase/security-advisor-accepted.json)
+//
+// Rules:
+//   INFO  is printed, never fails.
+//   ERROR always fails, even if its cache_key is on the accepted list.
+//   WARN  fails unless its cache_key is on the accepted list.
+//   An accepted entry with no written reason fails the whole check.
+//   Empty or invalid scanner output fails (never reported as clean).
+//   Accepted entries no longer seen are listed as a warning only.
+//
+// Exit codes: 0 pass, 1 fail. Adding to the accepted list is PROTECTED work
+// (0011 SDLC Governance).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const ACCEPTED_PATH = path.resolve(HERE, '..', '..', 'supabase', 'security-advisor-accepted.json');
+
+const LEVELS = new Set(['ERROR', 'WARN', 'INFO']);
+
+// Parse the scanner's JSON output. Returns { lints } or { error }.
+export function parseAdvisorOutput(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { error: 'scanner output is empty (did the scan fail?)' };
+  }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    return { error: `scanner output is not valid JSON: ${err?.message ?? err}` };
+  }
+  if (!Array.isArray(data)) {
+    return { error: 'scanner output is not a list of findings' };
+  }
+  for (const [i, lint] of data.entries()) {
+    if (!lint || typeof lint !== 'object') {
+      return { error: `finding ${i + 1} is not an object` };
+    }
+    if (!LEVELS.has(lint.level)) {
+      return { error: `finding ${i + 1} has an unknown level: ${JSON.stringify(lint.level)}` };
+    }
+    if (typeof lint.cache_key !== 'string' || lint.cache_key === '') {
+      return { error: `finding ${i + 1} has no cache_key` };
+    }
+  }
+  return { lints: data };
+}
+
+// Parse and validate the accepted list. Returns { entries, errors }.
+export function parseAccepted(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    return { entries: [], errors: [`accepted list is not valid JSON: ${err?.message ?? err}`] };
+  }
+  return validateAccepted(data);
+}
+
+export function validateAccepted(data) {
+  if (!Array.isArray(data)) {
+    return { entries: [], errors: ['accepted list must be a JSON array'] };
+  }
+  const errors = [];
+  const seen = new Set();
+  data.forEach((entry, i) => {
+    const label = `accepted entry ${i + 1}`;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`${label} is not an object`);
+      return;
+    }
+    if (typeof entry.cache_key !== 'string' || entry.cache_key.trim() === '') {
+      errors.push(`${label} has no cache_key`);
+    } else if (seen.has(entry.cache_key)) {
+      errors.push(`${label} repeats cache_key ${entry.cache_key}`);
+    } else {
+      seen.add(entry.cache_key);
+    }
+    if (typeof entry.reason !== 'string' || entry.reason.trim() === '') {
+      errors.push(`${label} (${entry.cache_key ?? 'no cache_key'}) has no written reason`);
+    }
+    if ('linked_only' in entry && typeof entry.linked_only !== 'boolean') {
+      errors.push(`${label} (${entry.cache_key ?? 'no cache_key'}) has a linked_only that isn't true/false`);
+    }
+  });
+  return { entries: data, errors };
+}
+
+// Pure check. Returns the findings sorted into buckets plus pass/fail.
+export function checkAdvisors(lints, entries, { dbUrlMode = false, acceptedErrors = [] } = {}) {
+  const accepted = new Map(entries.map((e) => [e.cache_key, e]));
+  const errors = [];
+  const unacceptedWarnings = [];
+  const acceptedWarnings = [];
+  const info = [];
+  const seenKeys = new Set();
+  for (const lint of lints) {
+    seenKeys.add(lint.cache_key);
+    if (lint.level === 'ERROR') errors.push(lint);
+    else if (lint.level === 'WARN') {
+      if (accepted.has(lint.cache_key)) acceptedWarnings.push(lint);
+      else unacceptedWarnings.push(lint);
+    } else info.push(lint);
+  }
+  const stale = entries.filter(
+    (e) => typeof e?.cache_key === 'string' && !seenKeys.has(e.cache_key) && !(dbUrlMode && e.linked_only === true),
+  );
+  const ok = errors.length === 0 && unacceptedWarnings.length === 0 && acceptedErrors.length === 0;
+  return { ok, errors, unacceptedWarnings, acceptedWarnings, info, stale, acceptedErrors };
+}
+
+function describe(lint) {
+  const title = lint.title ? ` (${lint.title})` : '';
+  return `${lint.cache_key}${title}`;
+}
+
+export function formatResult(result) {
+  const lines = [];
+  for (const msg of result.acceptedErrors) lines.push(`FAIL accepted list: ${msg}`);
+  for (const lint of result.errors) lines.push(`FAIL error: ${describe(lint)}`);
+  for (const lint of result.unacceptedWarnings) lines.push(`FAIL warning not on the accepted list: ${describe(lint)}`);
+  for (const lint of result.acceptedWarnings) lines.push(`ok   accepted warning: ${lint.cache_key}`);
+  for (const lint of result.info) lines.push(`info ${describe(lint)}`);
+  for (const e of result.stale) lines.push(`note accepted entry no longer seen (consider removing it): ${e.cache_key}`);
+  lines.push(
+    result.ok
+      ? `Security scanner: PASS (${result.acceptedWarnings.length} accepted warnings, ${result.info.length} info)`
+      : `Security scanner: FAIL (${result.errors.length} errors, ${result.unacceptedWarnings.length} unaccepted warnings, ${result.acceptedErrors.length} accepted-list problems)`,
+  );
+  return lines.join('\n');
+}
+
+// Full run from text inputs. Returns { code, report }.
+export function runCheck({ advisorText, acceptedText, dbUrlMode = false }) {
+  const { entries, errors: acceptedErrors } = parseAccepted(acceptedText);
+  const parsed = parseAdvisorOutput(advisorText);
+  if (parsed.error) {
+    const extra = acceptedErrors.map((m) => `FAIL accepted list: ${m}`);
+    return { code: 1, report: [...extra, `FAIL ${parsed.error}`, 'Security scanner: FAIL'].join('\n') };
+  }
+  const result = checkAdvisors(parsed.lints, entries, { dbUrlMode, acceptedErrors });
+  return { code: result.ok ? 0 : 1, report: formatResult(result) };
+}
+
+export function parseArgs(argv) {
+  const opts = { dbUrlMode: false, acceptedPath: ACCEPTED_PATH, file: null };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--db-url-mode') opts.dbUrlMode = true;
+    else if (arg === '--accepted') {
+      const next = argv[++i];
+      if (!next) throw new Error('--accepted needs a path');
+      opts.acceptedPath = next;
+    } else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`);
+    else if (opts.file) throw new Error('only one input file may be given');
+    else opts.file = arg;
+  }
+  return opts;
+}
+
+function readStdin() {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => (data += chunk));
+    process.stdin.on('end', () => resolve(data));
+    process.stdin.on('error', reject);
+  });
+}
+
+const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (invokedDirectly) {
+  (async () => {
+    const opts = parseArgs(process.argv.slice(2));
+    const acceptedText = fs.readFileSync(opts.acceptedPath, 'utf8');
+    const advisorText = opts.file ? fs.readFileSync(opts.file, 'utf8') : await readStdin();
+    return runCheck({ advisorText, acceptedText, dbUrlMode: opts.dbUrlMode });
+  })().then(
+    ({ code, report }) => {
+      console.log(report);
+      process.exitCode = code;
+    },
+    (err) => {
+      console.log(`check-advisors: FAIL ${err?.message ?? err}`);
+      process.exitCode = 1;
+    },
+  );
+}
