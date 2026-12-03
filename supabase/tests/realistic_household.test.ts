@@ -32,22 +32,52 @@ type Seen = {
   documentFile: boolean;
 };
 
-// One yes/no per item in the household, as this client sees it.
+type RowResult = {
+  data: unknown[] | null;
+  error: { code?: string; message: string } | null;
+  status: number;
+};
+
+// One yes/no per item in the household, as this client sees it. Only the
+// exact refusal shapes seen on wysker-watch-dev count as "can't see it"; any
+// other error (network drop, timeout, an unexpected server error) fails the
+// test, so a transient failure can never pass as a refusal.
+//   Rows: a signed-in caller the rules hide the row from gets 200 with no
+//     rows and no error. A logged-out caller gets 401 with Postgres code
+//     42501 ("permission denied for function is_pet_owner"), because the
+//     access-rule helpers aren't granted to anon (spec 0077).
+//   Files: createSignedUrl on an object the caller can't access answers
+//     exactly as for a missing object: StorageApiError, statusCode "404",
+//     "Object not found" (HTTP 400).
 async function whatClientSees(c: SupabaseClient, h: RealisticHousehold): Promise<Seen> {
-  const found = async (q: PromiseLike<{ data: unknown[] | null }>) => ((await q).data?.length ?? 0) > 0;
-  const opens = async (path: string) => {
+  const found = async (label: string, q: PromiseLike<RowResult>) => {
+    const { data, error, status } = await q;
+    if (!error) {
+      if (!Array.isArray(data)) throw new Error(`${label}: no error but no row list (status ${status})`);
+      return data.length > 0;
+    }
+    if (error.code === '42501' && status === 401) return false;
+    throw new Error(`${label}: unexpected error, not a refusal (status ${status}, code ${error.code}): ${error.message}`);
+  };
+  const opens = async (label: string, path: string) => {
     const { data, error } = await c.storage.from('uploads').createSignedUrl(path, 60);
-    return !error && !!data?.signedUrl;
+    if (!error) {
+      if (!data?.signedUrl) throw new Error(`${label}: no error but no signed link`);
+      return true;
+    }
+    const e = error as { name?: string; statusCode?: string; message: string };
+    if (e.name === 'StorageApiError' && e.statusCode === '404' && e.message === 'Object not found') return false;
+    throw new Error(`${label}: unexpected storage error, not a refusal (${e.name}, statusCode ${e.statusCode}): ${e.message}`);
   };
   return {
-    pet: await found(c.from('pets').select('id').eq('id', h.petId)),
-    checkIn: await found(c.from('daily_check_ins').select('id').eq('id', h.checkInId)),
-    weight: await found(c.from('observations').select('id').eq('id', h.weightId)),
-    vaccination: await found(c.from('vaccinations').select('id').eq('id', h.vaccinationId)),
-    medication: await found(c.from('medications').select('id').eq('id', h.medicationId)),
-    documentRow: await found(c.from('pet_documents').select('id').eq('id', h.documentId)),
-    photoFile: await opens(h.photoPath),
-    documentFile: await opens(h.docPath),
+    pet: await found('pets', c.from('pets').select('id').eq('id', h.petId)),
+    checkIn: await found('daily_check_ins', c.from('daily_check_ins').select('id').eq('id', h.checkInId)),
+    weight: await found('observations', c.from('observations').select('id').eq('id', h.weightId)),
+    vaccination: await found('vaccinations', c.from('vaccinations').select('id').eq('id', h.vaccinationId)),
+    medication: await found('medications', c.from('medications').select('id').eq('id', h.medicationId)),
+    documentRow: await found('pet_documents', c.from('pet_documents').select('id').eq('id', h.documentId)),
+    photoFile: await opens('photo file', h.photoPath),
+    documentFile: await opens('document file', h.docPath),
   };
 }
 

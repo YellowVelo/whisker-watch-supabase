@@ -305,15 +305,24 @@ export async function cleanupHousehold(
 ): Promise<void> {
   if (!h) return;
   const admin = adminClient();
+  // Cleanup never throws (it runs in finally blocks), but a failed delete is
+  // logged so leftover test data on dev doesn't go unnoticed.
+  const warn = (step: string, error: { message: string } | null) => {
+    if (error) console.warn(`cleanupHousehold: ${step} failed: ${error.message}`);
+  };
   if (h.petId) {
-    await admin.from('pet_sits').delete().contains('pet_ids', [h.petId]);
-    await admin.from('pets').delete().eq('id', h.petId);
+    warn('delete pet_sits', (await admin.from('pet_sits').delete().contains('pet_ids', [h.petId])).error);
+    warn('delete pet', (await admin.from('pets').delete().eq('id', h.petId)).error);
   }
   if (h.owner) {
     const folder = h.owner.userId;
-    const { data: files } = await admin.storage.from('uploads').list(folder, { limit: 100 });
+    const { data: files, error: listError } = await admin.storage.from('uploads').list(folder, { limit: 100 });
+    warn('list owner files', listError);
     if (files?.length) {
-      await admin.storage.from('uploads').remove(files.map((f: { name: string }) => `${folder}/${f.name}`));
+      const { error } = await admin.storage.from('uploads').remove(
+        files.map((f: { name: string }) => `${folder}/${f.name}`),
+      );
+      warn('remove owner files', error);
     }
   }
   const users = h.users ?? [h.owner, h.coOwnerA, h.coOwnerB, h.sitter, h.stranger];
