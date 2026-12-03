@@ -9,11 +9,11 @@
   },
   {
     "cache_key": "authenticated_security_definer_function_executable_public_claim_pending_co_owner_invites_",
-    "reason": "migration 0059: called by access rules as the signed-in user"
+    "reason": "migration 0059: the app calls it as the signed-in user to link pending invites (signed-in only)"
   },
   {
     "cache_key": "authenticated_security_definer_function_executable_public_claim_pending_sitter_invites_",
-    "reason": "migration 0059: called by access rules as the signed-in user"
+    "reason": "migration 0059: the app calls it as the signed-in user to link pending invites (signed-in only)"
   },
   {
     "cache_key": "authenticated_security_definer_function_executable_public_is_pet_owner_p_pet_id uuid, p_user_id uuid",

@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   PROJECTS,
+  SCANNER_LIST_LABEL,
   applyExpectedDifferences,
   checkSafetyRules,
+  checkSecurityScanner,
   cliCalls,
   cliFetcher,
   diffSnapshots,
@@ -22,6 +24,10 @@ import {
 } from './env-diff.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// Spec 0091 (R6): dev's real security scanner output (linked mode), which
+// passes against the shipped accepted list.
+const CLEAN_SCAN = fs.readFileSync(path.join(HERE, '..', 'security-scan', 'samples', 'dev-linked.json'), 'utf8');
 
 // A minimal project snapshot that passes every safety rule.
 function baseRows() {
@@ -47,9 +53,12 @@ function withRow(rows, row) {
 }
 
 const snap = (rows) => normalizeRows(rows);
+// A rows list gets a clean scanner result attached; anything else (an
+// Error, an { inventory, advisors } bundle, a malformed value) is used as is.
 const fakeFetcher = (byName) => async (project) => {
   const v = byName[project.name];
   if (v instanceof Error) throw v;
+  if (Array.isArray(v)) return { inventory: v, advisors: { text: CLEAN_SCAN } };
   return v;
 };
 
@@ -385,7 +394,7 @@ describe('CLI fetcher (FR5: never touches the repo link)', () => {
   it('every CLI call passes --workdir <temp folder>', () => {
     for (const project of PROJECTS) {
       const calls = cliCalls(project.ref, '/tmp/env-diff-x', '/abs/inventory.sql');
-      expect(calls).toHaveLength(2);
+      expect(calls).toHaveLength(3);
       for (const args of calls) {
         const i = args.indexOf('--workdir');
         expect(i).toBeGreaterThanOrEqual(0);
@@ -394,18 +403,21 @@ describe('CLI fetcher (FR5: never touches the repo link)', () => {
     }
   });
 
-  it('runs link then query in a temp folder with config.toml, then deletes it', async () => {
+  it('runs link, query, then the security scan in a temp folder with config.toml, then deletes it', async () => {
     const seen = [];
-    const rows = await cliFetcher(PROJECTS[0], {
+    const { inventory: rows, advisors } = await cliFetcher(PROJECTS[0], {
       run: async (args) => {
         const workdir = args[args.indexOf('--workdir') + 1];
         seen.push({ args, configExists: fs.existsSync(path.join(workdir, 'supabase', 'config.toml')) });
         if (args[0] === 'link') return '';
+        if (args[1] === 'advisors') return CLEAN_SCAN;
         return 'Initialising login role...\n' + JSON.stringify({ boundary: 'b', rows: baseRows(), warning: 'untrusted' });
       },
     });
     expect(rows).toHaveLength(baseRows().length);
-    expect(seen.map((s) => s.args[0])).toEqual(['link', 'db']);
+    expect(advisors).toEqual({ text: CLEAN_SCAN });
+    expect(seen.map((s) => s.args.slice(0, 2).join(' '))).toEqual(['link --project-ref', 'db query', 'db advisors']);
+    expect(seen[2].args).toEqual(expect.arrayContaining(['--linked', '--type', 'security', '--level', 'info', '-o', 'json']));
     expect(seen.every((s) => s.configExists)).toBe(true);
     const workdir = seen[0].args[seen[0].args.indexOf('--workdir') + 1];
     expect(path.resolve(workdir).startsWith(path.resolve(HERE, '..', '..'))).toBe(false);
@@ -734,6 +746,167 @@ describe('QA: three-project comparison and migrations', () => {
     expect(report).toContain('Starting permissions for new objects (1)');
     expect(report).not.toContain('Broken safety rules on dev');
     expect(report).not.toContain('Broken safety rules on staging');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Spec 0091 AC10: R6, the security scanner on every project
+// ---------------------------------------------------------------------------
+
+describe('R6 security scanner (spec 0091, AC10)', () => {
+  const devLints = () => JSON.parse(CLEAN_SCAN);
+  const scanText = (lints) => JSON.stringify(lints);
+  const withScan = (advisors) => ({ inventory: baseRows(), advisors });
+  const UNACCEPTED_KEY = 'authenticated_security_definer_function_executable_public_new_helper_';
+  const unacceptedWarning = {
+    name: 'authenticated_security_definer_function_executable',
+    title: 'Signed-In Users Can Execute SECURITY DEFINER Function',
+    level: 'WARN',
+    cache_key: UNACCEPTED_KEY,
+  };
+
+  it('the header comment lists R6', () => {
+    const src = fs.readFileSync(path.join(HERE, 'env-diff.mjs'), 'utf8');
+    expect(src).toMatch(/^\/\/\s+R6 Supabase's security scanner/m);
+  });
+
+  it('clean scan on all three projects: exit 0, R6 PASS per project', async () => {
+    const { code, report } = await run({
+      fetcher: fakeFetcher({ dev: baseRows(), staging: baseRows(), prod: baseRows() }),
+      expectedText: '[]',
+    });
+    expect(code).toBe(0);
+    expect(report).toContain('== Security scanner (R6) ==');
+    for (const name of ['dev', 'staging', 'prod']) {
+      expect(report).toContain(`  ${name}: PASS (11 accepted warning(s), 7 info)`);
+    }
+    expect(report).not.toContain('no longer seen');
+    expect(report).toContain('0 broken safety rule(s)');
+  });
+
+  it('an unaccepted warning on one project fails the run (exit 1) and names the project', async () => {
+    const prod = withScan({ text: scanText([...devLints(), unacceptedWarning]) });
+    const { code, report } = await run({
+      fetcher: fakeFetcher({ dev: baseRows(), staging: baseRows(), prod }),
+      expectedText: '[]',
+    });
+    expect(code).toBe(1);
+    expect(report).toContain('== Broken safety rules on prod (1) ==');
+    expect(report).toContain(
+      `R6 ${UNACCEPTED_KEY}: scanner warning not on the accepted list (Signed-In Users Can Execute SECURITY DEFINER Function)`,
+    );
+    expect(report).toContain('  prod: FAIL (0 error(s), 1 unaccepted warning(s)');
+    expect(report).toContain('  dev: PASS');
+    expect(report).not.toContain('Broken safety rules on dev');
+  });
+
+  it('an error fails the run (exit 1), even when its cache_key is on the accepted list', async () => {
+    const acceptedKey = 'auth_otp_long_expiry';
+    const lints = devLints().map((l) => (l.cache_key === acceptedKey ? { ...l, level: 'ERROR' } : l));
+    const { code, report } = await run({
+      argv: ['--only', 'staging'],
+      fetcher: fakeFetcher({ staging: withScan({ text: scanText(lints) }) }),
+      expectedText: '[]',
+    });
+    expect(code).toBe(1);
+    expect(report).toMatch(new RegExp(`R6 ${acceptedKey}: scanner error`));
+    expect(report).toContain('  staging: FAIL (1 error(s), 0 unaccepted warning(s)');
+  });
+
+  it('an error from a fresh scanner finding fails too', () => {
+    const r = checkSecurityScanner(
+      { text: scanText([{ level: 'ERROR', cache_key: 'rls_disabled_in_public_public_pets', title: 'RLS Disabled in Public' }]) },
+      { entries: [], errors: [] },
+    );
+    expect(r.unreadable).toBeUndefined();
+    expect(r.broken).toEqual([
+      { rule: 'R6', item: 'rls_disabled_in_public_public_pets', message: 'scanner error (RLS Disabled in Public)' },
+    ]);
+  });
+
+  it.each([
+    ['the scan command failed', { error: 'supabase db advisors failed: not logged in' }, 'could not run: supabase db advisors failed: not logged in'],
+    ['empty output', { text: '' }, 'scanner output is empty'],
+    ['whitespace-only output', { text: '  \n' }, 'scanner output is empty'],
+    ['output that is not JSON', { text: 'Error: unauthorized' }, 'not valid JSON'],
+    ['JSON that is not a findings list', { text: '{"message":"no"}' }, 'not a list of findings'],
+    ['a finding with no cache_key', { text: '[{"level":"WARN"}]' }, 'has no cache_key'],
+    ['no scanner result at all', undefined, 'returned nothing'],
+  ])('%s: could not read (exit 2), never all clear', async (_label, advisors, message) => {
+    const { code, report } = await run({
+      fetcher: fakeFetcher({ dev: baseRows(), staging: baseRows(), prod: withScan(advisors) }),
+      expectedText: '[]',
+    });
+    expect(code).toBe(2);
+    expect(report).toContain('COULD NOT READ prod (R6 security scanner): security scanner (R6)');
+    expect(report).toContain(message);
+    expect(report).toMatch(/  prod: COULD NOT READ \(/);
+    expect(report).not.toMatch(/  prod: PASS/);
+    expect(report).toContain('INCOMPLETE: could not read prod (R6 security scanner)');
+    // prod's structure was still read and compared.
+    expect(report).toContain('Summary: compared dev, staging, prod;');
+  });
+
+  it('a bare rows list (no scan) counts as could not read', async () => {
+    const { code, report } = await run({ argv: ['--only', 'dev'], fetcher: async () => baseRows(), expectedText: '[]' });
+    expect(code).toBe(2);
+    expect(report).toContain('COULD NOT READ dev (R6 security scanner)');
+  });
+
+  it('a failed scan still lets a broken R1-R5 rule show, and exit 2 wins', async () => {
+    const bad = { inventory: withRow(baseRows(), { kind: 'bucket', item: 'uploads', detail: 'public=true; file_size_limit=; allowed_mime_types=' }), advisors: { text: '' } };
+    const { code, report } = await run({ argv: ['--only', 'prod'], fetcher: fakeFetcher({ prod: bad }), expectedText: '[]' });
+    expect(code).toBe(2);
+    expect(report).toContain('R4 uploads: bucket is not private');
+  });
+
+  it('an accepted-list entry with no reason fails R6 (exit 1)', async () => {
+    const acceptedText = JSON.stringify([{ cache_key: 'auth_otp_long_expiry', reason: '' }]);
+    const { code, report } = await run({
+      argv: ['--only', 'dev'],
+      fetcher: fakeFetcher({ dev: baseRows() }),
+      expectedText: '[]',
+      acceptedText,
+    });
+    expect(code).toBe(1);
+    expect(report).toContain(`R6 ${SCANNER_LIST_LABEL}: accepted entry 1 (auth_otp_long_expiry) has no written reason`);
+  });
+
+  it('runs in linked mode: linked_only entries are accepted and listed when no longer seen', async () => {
+    const withoutOtp = devLints().filter((l) => l.cache_key !== 'auth_otp_long_expiry');
+    const { code, report } = await run({
+      argv: ['--only', 'prod'],
+      fetcher: fakeFetcher({ prod: withScan({ text: scanText(withoutOtp) }) }),
+      expectedText: '[]',
+    });
+    expect(code).toBe(0);
+    expect(report).toContain('Note: accepted scanner warning no longer seen on prod: auth_otp_long_expiry');
+  });
+
+  it('an expected-differences entry never hides an R6 finding', async () => {
+    const prod = withScan({ text: scanText([...devLints(), unacceptedWarning]) });
+    const { code } = await run({
+      argv: ['--only', 'prod'],
+      fetcher: fakeFetcher({ prod }),
+      expectedText: JSON.stringify([{ kind: 'R6', item: UNACCEPTED_KEY, reason: 'trying to hide it' }]),
+    });
+    expect(code).toBe(1);
+  });
+
+  it('cliFetcher keeps the inventory when only the scan fails, and still deletes the temp folder', async () => {
+    let workdir;
+    const fetched = await cliFetcher(PROJECTS[1], {
+      run: async (args) => {
+        workdir = args[args.indexOf('--workdir') + 1];
+        if (args[0] === 'link') return '';
+        if (args[1] === 'advisors') throw new Error('supabase db advisors failed: timeout');
+        return JSON.stringify({ rows: baseRows() });
+      },
+    });
+    expect(fetched.inventory).toHaveLength(baseRows().length);
+    expect(fetched.advisors).toEqual({ error: 'supabase db advisors failed: timeout' });
+    expect(fs.existsSync(workdir)).toBe(false);
+    expect(checkSecurityScanner(fetched.advisors, { entries: [], errors: [] }).unreadable).toContain('could not run');
   });
 });
 
