@@ -43,6 +43,7 @@ A task is PROTECTED if it touches any of these. They are where the PA-01 to PA-0
 - Secrets, keys, Edge Function environment settings
 - Any database migration
 - Edge Functions that use the service role
+- Any edit to `supabase/security-advisor-accepted.json` (the security scanner's accepted list)
 
 PROTECTED work always gets:
 - The strict review sections of `code-reviewer` (all of them, none skipped).
@@ -111,4 +112,3 @@ When a bug escapes to alpha or beta testers, trace it back: which stage and whic
 
 - **No adversarial check on specs or plans yet.** A `spec-challenger` agent could hunt for ambiguity and untestable criteria before planning.
 - **Nothing in GitHub enforces the reviewer PASS.** Today the orchestrator enforces it and Lynn spot-checks PRs. A required check could come later.
-- **CI doesn't run `deno check` on Edge Functions** (22 known errors, PA-65). The reviewer runs it on changed functions and compares against that baseline.

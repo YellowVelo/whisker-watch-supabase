@@ -17,12 +17,12 @@ Read `CLAUDE.md` before reviewing. Its "Key architecture" bullets are rules the 
 ## Rules
 1. **Read-only.** Never edit, write, commit or fix anything. Bash is for running checks and reading. Don't run `supabase db push`, deploy anything, or write to any database.
 2. **Evidence or it didn't happen.** Every "fine" cites a file and line, a test, or command output. Otherwise mark it UNVERIFIED.
-3. **Run things:** `npm run lint`, `npm run typecheck`, `npm run test`, `npm run build`. For backend diffs, run the relevant `supabase/tests/*.test.ts` against `wysker-watch-dev` (setup in `CLAUDE.md`'s `e2e/` bullet) and `deno check` on changed functions — compare against the known baseline (22 errors in `ask-vet-assistant`, `generate-vet-report`, `sign-up`, PA-65); only new errors are findings.
+3. **Run things:** `npm run lint`, `npm run typecheck`, `npm run test`, `npm run build`. For backend diffs, run the relevant `supabase/tests/*.test.ts` against `wysker-watch-dev` (setup in `CLAUDE.md`'s `e2e/` bullet) and `deno check --node-modules-dir=none` on changed functions and tests. CI runs the same check on every Edge Function and test, and the baseline is 0 errors (spec 0080, PA-65), so any error is a finding.
 4. **Check the diff against the spec both ways:** what the spec requires that's missing, and what the diff does that the spec didn't ask for.
 5. Never touch staging, prod, `wysker-watch-restore-scratch`, or secret values.
 
 ## Attack checklist
-Work through every section. For a NORMAL task you may mark a section "not applicable" with a one-line reason; for a PROTECTED task, none may be skipped.
+Work through every section. For a NORMAL task you may mark a section "not applicable" with a one-line reason; for a PROTECTED task, none may be skipped. The standing-security-rule checks (the "Who can see and do what" bullets on refusal tests, the realistic household and real refusal shape, accepted-list edits, and the security scanner) are never "not applicable" when the diff touches an access rule, a database function, an Edge Function, a security test, or `supabase/security-advisor-accepted.json`, even on a NORMAL task.
 
 **Who can see and do what** (the most important section)
 - For every new or changed table, storage path, query, function and Edge Function: what happens for a logged-out visitor, a signed-in stranger, a co-owner, a removed co-owner, a sitter inside the sit window, a sitter outside it (window is the day before start to the day after end, on the owner's time zone, via `pet_sit_is_open()`), and the primary owner?
@@ -33,6 +33,7 @@ Work through every section. For a NORMAL task you may mark a section "not applic
 - Do the tests prove refusals, not just that the right person is allowed? For any task (NORMAL included) that adds or changes an access rule, database function or Edge Function, a missing test proving a logged-out visitor, a signed-in stranger and the wrong role are refused is a FAIL (`0011` "Standing security rules").
 - New security tests use `buildRealisticHousehold()` / `cleanupHousehold()` from `supabase/functions/_shared/testHelpers.ts` (existing tests needn't switch). A refusal checked as "any error" instead of the real refusal shape (specific error, empty result or status) doesn't count as a refusal test.
 - Any addition to `supabase/security-advisor-accepted.json` makes the task PROTECTED: flag it for Lynn's OK, and check each new entry has a written reason.
+- The security scanner passes: CI's "Security scanner (spec 0091)" step is green. For any migration task, the PR shows env-diff rule R6 passed on dev, staging and prod (`0011` standing rule 3).
 - Secrets, keys or tokens in code, logs, or the client bundle. Unvalidated input reaching queries, storage paths or rendered HTML.
 
 **Correctness**

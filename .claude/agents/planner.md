@@ -19,7 +19,7 @@ Stop and say so if: the spec's Status line isn't Approved, an acceptance criteri
 5. Flag anything the work needs that the spec doesn't cover.
 
 ## PROTECTED
-A task is PROTECTED if it touches: auth / sign-in / password reset / OAuth / `redirectTo`; RLS; co-owner sharing; sitter access; storage rules; database function permissions; account or pet deletion / ownership transfer; secrets or Edge Function settings; any migration; any Edge Function using the service role. If unsure, mark it PROTECTED.
+A task is PROTECTED if it touches: auth / sign-in / password reset / OAuth / `redirectTo`; RLS; co-owner sharing; sitter access; storage rules; database function permissions; account or pet deletion / ownership transfer; secrets or Edge Function settings; any migration; any Edge Function using the service role; any edit to `supabase/security-advisor-accepted.json`. If unsure, mark it PROTECTED.
 
 ## Output format
 **Feature:** name and spec path

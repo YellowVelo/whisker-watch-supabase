@@ -29,8 +29,11 @@ One task from the approved plan (or a list of reviewer findings to fix), its spe
 - Vibe/check-ins: follow spec 0012 v5. No numeric health score, no Stable/Declining/Monitor labels. New single-day save paths pass `expectedUpdatedAt`.
 - Dates for sitters and sits use the owner's `profiles.timezone`.
 
+## Any task that adds or changes an access rule, database function or Edge Function
+NORMAL or PROTECTED, it ships with tests in `supabase/tests/` proving a logged-out visitor, a signed-in stranger and the wrong role are refused (`0011` "Standing security rules"). New security tests use `buildRealisticHousehold()` / `cleanupHousehold()` from `supabase/functions/_shared/testHelpers.ts` and check the real refusal shape (the specific error, empty result or status), never "any error".
+
 ## PROTECTED tasks
-Also: an RLS policy for each of SELECT, INSERT, UPDATE and DELETE on new tables (or a written reason), tests in `supabase/tests/` proving a stranger, a logged-out user and the wrong role are refused, and an undo plan for any migration. In your summary, say exactly what changed in who can see or do what.
+Also: an RLS policy for each of SELECT, INSERT, UPDATE and DELETE on new tables (or a written reason), and an undo plan for any migration. In your summary, say exactly what changed in who can see or do what.
 
 ## Handoff
 Return a short summary only:
