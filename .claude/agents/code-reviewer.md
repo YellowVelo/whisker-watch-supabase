@@ -32,7 +32,7 @@ Work through every section. For a NORMAL task you may mark a section "not applic
 - Storage: paths not links, private bucket rules (migration `0054`) still hold.
 - Do the tests prove refusals, not just that the right person is allowed? For any task (NORMAL included) that adds or changes an access rule, database function or Edge Function, a missing test proving a logged-out visitor, a signed-in stranger and the wrong role are refused is a FAIL (`0011` "Standing security rules").
 - New security tests use `buildRealisticHousehold()` / `cleanupHousehold()` from `supabase/functions/_shared/testHelpers.ts` (existing tests needn't switch). A refusal checked as "any error" instead of the real refusal shape (specific error, empty result or status) doesn't count as a refusal test.
-- Any addition to `supabase/security-advisor-accepted.json` makes the task PROTECTED: flag it for Lynn's OK, and check each new entry has a written reason.
+- Any edit to `supabase/security-advisor-accepted.json` (adding, removing or changing an entry) makes the task PROTECTED: flag it for Lynn's OK, and check each new or changed entry has a written reason.
 - The security scanner passes: CI's "Security scanner (spec 0091)" step is green. For any migration task, the PR shows env-diff rule R6 passed on dev, staging and prod (`0011` standing rule 3).
 - Secrets, keys or tokens in code, logs, or the client bundle. Unvalidated input reaching queries, storage paths or rendered HTML.
 
