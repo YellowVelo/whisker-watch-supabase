@@ -12,9 +12,10 @@
 //
 // Run (dev): deno test --allow-net --allow-env --node-modules-dir=none supabase/tests/realistic_household.test.ts
 
-import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
+import { assert, assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2.119.2';
 import {
+  adminClient,
   buildRealisticHousehold,
   cleanupHousehold,
   type RealisticHousehold,
@@ -128,7 +129,64 @@ Deno.test('realistic household: each role sees exactly its share (spec 0091 AC8)
         { pet: true, checkIn: true, photoFile: true, medication: false, documentRow: false, documentFile: false },
       );
     });
+
+    // QA (spec 0091 FR5): refusals for writes too, not only reads. No extra
+    // sign-ins: reuses the household's clients. Each attempt is checked
+    // through the Secret-key client afterwards, so "no error but nothing
+    // changed" (RLS hides the row) and "error" both count as refused, and
+    // an attempt that actually changed data fails.
+    await t.step('the stranger, a logged-out visitor and the sitter cannot change the pet or add records', async () => {
+      const admin = adminClient();
+      const loggedOut = createClient(requireEnv('SUPABASE_URL'), requireEnv('SUPABASE_ANON_KEY'));
+      const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      const outsiders: [string, SupabaseClient][] = [
+        ['stranger', household.stranger.client],
+        ['logged-out', loggedOut],
+        ['sitter', household.sitter.client],
+      ];
+      for (const [who, c] of outsiders) {
+        await c.from('pets').update({ name: `Renamed by ${who}` }).eq('id', household.petId);
+        await c.from('medications').insert({ pet_id: household.petId, name: `QA ${who} med`, active: true });
+        await c.from('daily_check_ins').insert({ pet_id: household.petId, check_in_date: tomorrow, status: 'tough' });
+        await c.from('medications').delete().eq('id', household.medicationId);
+      }
+      const { data: pet } = await admin.from('pets').select('name').eq('id', household.petId).single();
+      assertEquals(pet?.name, 'Scratch Household Pet', 'pet name unchanged');
+      const { data: meds } = await admin.from('medications').select('id').eq('pet_id', household.petId);
+      assertEquals(meds?.map((m: { id: string }) => m.id), [household.medicationId], 'no medication added or deleted');
+      const { data: tomorrowCheckIns } = await admin
+        .from('daily_check_ins').select('id').eq('pet_id', household.petId).eq('check_in_date', tomorrow);
+      assertEquals(tomorrowCheckIns, [], 'no check-in added');
+    });
+
+    await t.step('the stranger cannot upload into the owner\'s folder', async () => {
+      const path = `${household.owner.userId}/qa-stranger-${crypto.randomUUID()}.png`;
+      const { error } = await household.stranger.client.storage
+        .from('uploads').upload(path, new Uint8Array([1, 2, 3]), { contentType: 'image/png' });
+      assert(error, 'upload into someone else\'s folder must be refused');
+    });
   } finally {
     await cleanupHousehold(h);
+  }
+
+  // QA (spec 0091, reviewer T5): cleanup really removed the household,
+  // including the owner's uploaded files. Only reached when the build and
+  // every step passed.
+  const done = h as RealisticHousehold;
+  const admin = adminClient();
+  const { data: petLeft } = await admin.from('pets').select('id').eq('id', done.petId);
+  assertEquals(petLeft, [], 'pet removed');
+  const { data: sitLeft } = await admin.from('pet_sits').select('id').eq('id', done.sitId);
+  assertEquals(sitLeft, [], 'sit removed');
+  const { data: medLeft } = await admin.from('medications').select('id').eq('id', done.medicationId);
+  assertEquals(medLeft, [], 'records removed with the pet');
+  const { data: docLeft } = await admin.from('pet_documents').select('id').eq('id', done.documentId);
+  assertEquals(docLeft, [], 'document row removed with the pet');
+  const { data: files, error: listError } = await admin.storage.from('uploads').list(done.owner.userId, { limit: 100 });
+  assertEquals(listError, null);
+  assertEquals(files ?? [], [], "owner's uploaded files removed");
+  for (const u of [done.owner, done.coOwnerA, done.coOwnerB, done.sitter, done.stranger]) {
+    const { data } = await admin.auth.admin.getUserById(u.userId);
+    assertEquals(data?.user ?? null, null, `scratch user ${u.email} removed`);
   }
 });
