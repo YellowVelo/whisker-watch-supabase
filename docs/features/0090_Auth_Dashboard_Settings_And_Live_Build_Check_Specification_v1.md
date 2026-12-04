@@ -1,7 +1,8 @@
 # 0090_Auth_Dashboard_Settings_And_Live_Build_Check_Specification_v1
 
-**Status:** Built 2026-11-29 to 2026-12-01. Every task passed code review (T1 after one fix round), QA passed, final whole-branch review PASS. Dashboard settings confirmed by Lynn on all 3 projects 2026-12-01; dev proven by `supabase/tests/auth_settings.test.ts` (5/5). PA-42: prod verified serving `d8888ae` on 2026-11-29. PR, merge and deploy details to be added after they happen.
+**Status:** Shipped. Merged 2026-12-02 (PR #78, merge commit `cba29ed`), with Lynn's OK as PROTECTED work. `finish-account-setup` deployed to dev (during the build), then staging and prod on 2026-12-02; all 14 functions start on each, and env-diff is clean (all three on migration 0065, 0 differences). Frontend promoted by Lynn; prod verified serving `cba29ed` with the new reset-page messages on 2026-12-03.
 
+Built 2026-11-29 to 2026-12-01. Every task passed code review (T1 after one fix round), QA passed, final whole-branch review PASS. Dashboard settings confirmed by Lynn on all 3 projects 2026-12-01; dev proven by `supabase/tests/auth_settings.test.ts` (5/5). PA-42: prod verified serving `d8888ae` on 2026-11-29.
 Approved by Lynn 2026-11-29, as written, including the new length wording ("Password must be between 8 and 72 characters"). Earlier the same day: Lynn approved the reset-page wording (FR5) and asked for one strict password rule on every path (FR2 rewritten; max length now 72, see item 8).
 **Date:** 2026-11-29
 **Punch list:** PA-19, PA-30, PA-41, PA-42 (bundle B01, "Dashboard settings and checks")
