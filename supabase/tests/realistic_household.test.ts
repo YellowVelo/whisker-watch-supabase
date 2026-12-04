@@ -12,7 +12,7 @@
 //
 // Run (dev): deno test --allow-net --allow-env --node-modules-dir=none supabase/tests/realistic_household.test.ts
 
-import { assert, assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
+import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2.119.2';
 import {
   adminClient,
@@ -131,24 +131,50 @@ Deno.test('realistic household: each role sees exactly its share (spec 0091 AC8)
     });
 
     // QA (spec 0091 FR5): refusals for writes too, not only reads. No extra
-    // sign-ins: reuses the household's clients. Each attempt is checked
-    // through the Secret-key client afterwards, so "no error but nothing
-    // changed" (RLS hides the row) and "error" both count as refused, and
-    // an attempt that actually changed data fails.
+    // sign-ins: reuses the household's clients. Each attempt must answer
+    // with the exact refusal shape seen on wysker-watch-dev (any other
+    // error fails, so a network drop or server error can't pass as a
+    // refusal):
+    //   Signed-in update/delete the rules hide the row from: 204, no error,
+    //     0 rows changed.
+    //   Signed-in insert: 403, code 42501, "new row violates row-level
+    //     security policy for table "<table>"".
+    //   Logged-out, any write: 401, code 42501, "permission denied for
+    //     function is_pet_owner" (helpers aren't granted to anon, spec 0077).
+    // Then the Secret-key client confirms nothing actually changed.
     await t.step('the stranger, a logged-out visitor and the sitter cannot change the pet or add records', async () => {
       const admin = adminClient();
       const loggedOut = createClient(requireEnv('SUPABASE_URL'), requireEnv('SUPABASE_ANON_KEY'));
       const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
-      const outsiders: [string, SupabaseClient][] = [
-        ['stranger', household.stranger.client],
-        ['logged-out', loggedOut],
-        ['sitter', household.sitter.client],
+      const outsiders: [string, SupabaseClient, boolean][] = [
+        ['stranger', household.stranger.client, true],
+        ['logged-out', loggedOut, false],
+        ['sitter', household.sitter.client, true],
       ];
-      for (const [who, c] of outsiders) {
-        await c.from('pets').update({ name: `Renamed by ${who}` }).eq('id', household.petId);
-        await c.from('medications').insert({ pet_id: household.petId, name: `QA ${who} med`, active: true });
-        await c.from('daily_check_ins').insert({ pet_id: household.petId, check_in_date: tomorrow, status: 'tough' });
-        await c.from('medications').delete().eq('id', household.medicationId);
+      type WriteResult = { error: { code?: string; message: string } | null; status: number; count: number | null };
+      const refused = (label: string, signedIn: boolean, op: 'insert' | 'change', table: string, r: WriteResult) => {
+        const { error, status, count } = r;
+        if (!signedIn) {
+          if (status === 401 && error?.code === '42501' && error.message === 'permission denied for function is_pet_owner') return;
+        } else if (op === 'change') {
+          if (status === 204 && error === null && count === 0) return;
+        } else if (
+          status === 403 && error?.code === '42501' &&
+          error.message === `new row violates row-level security policy for table "${table}"`
+        ) return;
+        throw new Error(
+          `${label}: not the expected refusal (status ${status}, count ${count}, code ${error?.code}): ${error?.message ?? 'no error'}`,
+        );
+      };
+      for (const [who, c, signedIn] of outsiders) {
+        refused(`${who} renames the pet`, signedIn, 'change', 'pets',
+          await c.from('pets').update({ name: `Renamed by ${who}` }, { count: 'exact' }).eq('id', household.petId));
+        refused(`${who} adds a medication`, signedIn, 'insert', 'medications',
+          await c.from('medications').insert({ pet_id: household.petId, name: `QA ${who} med`, active: true }));
+        refused(`${who} adds a check-in`, signedIn, 'insert', 'daily_check_ins',
+          await c.from('daily_check_ins').insert({ pet_id: household.petId, check_in_date: tomorrow, status: 'tough' }));
+        refused(`${who} deletes the medication`, signedIn, 'change', 'medications',
+          await c.from('medications').delete({ count: 'exact' }).eq('id', household.medicationId));
       }
       const { data: pet } = await admin.from('pets').select('name').eq('id', household.petId).single();
       assertEquals(pet?.name, 'Scratch Household Pet', 'pet name unchanged');
@@ -159,11 +185,28 @@ Deno.test('realistic household: each role sees exactly its share (spec 0091 AC8)
       assertEquals(tomorrowCheckIns, [], 'no check-in added');
     });
 
+    // Storage on wysker-watch-dev refuses an upload the storage rules deny
+    // with StorageApiError, statusCode "403", "new row violates row-level
+    // security policy" (HTTP 400). Anything else (network drop, server
+    // error) fails, and the Secret-key client confirms no file was written.
     await t.step('the stranger cannot upload into the owner\'s folder', async () => {
-      const path = `${household.owner.userId}/qa-stranger-${crypto.randomUUID()}.png`;
+      const name = `qa-stranger-${crypto.randomUUID()}.png`;
+      const path = `${household.owner.userId}/${name}`;
       const { error } = await household.stranger.client.storage
         .from('uploads').upload(path, new Uint8Array([1, 2, 3]), { contentType: 'image/png' });
-      assert(error, 'upload into someone else\'s folder must be refused');
+      const e = error as { name?: string; statusCode?: string; message: string } | null;
+      if (
+        !(e?.name === 'StorageApiError' && e.statusCode === '403' &&
+          e.message === 'new row violates row-level security policy')
+      ) {
+        throw new Error(
+          `upload into someone else's folder: not the expected refusal (${e?.name}, statusCode ${e?.statusCode}): ${e?.message ?? 'no error, upload succeeded'}`,
+        );
+      }
+      const { data: files, error: listError } = await adminClient().storage
+        .from('uploads').list(household.owner.userId, { search: name });
+      assertEquals(listError, null);
+      assertEquals(files ?? [], [], 'no file written');
     });
   } finally {
     await cleanupHousehold(h);
