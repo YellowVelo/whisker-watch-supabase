@@ -5,6 +5,7 @@
 // with a stand-in `npx` and checks the password never reaches the output.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -12,13 +13,18 @@ import { describe, expect, it } from 'vitest';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
 
-// The step's `run: |` body, de-indented. Ends at the next step or job.
-function scannerScript() {
+// The step's raw YAML text. Ends at the next step or job.
+function scannerStepText() {
   const start = yml.indexOf('- name: Security scanner (spec 0091)');
   if (start === -1) throw new Error('scanner step not found in ci.yml');
   const rest = yml.slice(start);
-  const end = rest.search(/\n {6}- |\n {2}[A-Za-z_-]+:/);
-  const lines = (end === -1 ? rest : rest.slice(0, end)).split(/\r?\n/);
+  const end = rest.search(/\n {6}- |\n {2}[A-Za-z0-9_-]+:/);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+// The step's `run: |` body, de-indented.
+function scannerScript() {
+  const lines = scannerStepText().split(/\r?\n/);
   const at = lines.findIndex((l) => /^\s+run: \|\s*$/.test(l));
   const body = lines.slice(at + 1);
   const indent = body.find((l) => l.trim())?.match(/^\s*/)?.[0].length ?? 0;
@@ -28,14 +34,15 @@ function scannerScript() {
 const hasBash = spawnSync('bash', ['-c', 'exit 0']).status === 0;
 const DB_URL = 'postgresql://postgres.abc:SECRETPW@host:5432/postgres';
 
-function runStep({ dbUrl = DB_URL, fakeStderr, fakeExit }) {
-  // A stand-in for `npx --yes supabase@... db advisors ...`: writes the
-  // given text to stderr and exits with the given code. Shell functions win
-  // over PATH, so the real CLI is never run.
-  const fake = `npx() { printf '%s\n' "$FAKE_STDERR" >&2; return "$FAKE_EXIT"; }\n`;
+// A stand-in for `npx --yes supabase@... db advisors ...`: writes the
+// given text to stderr and exits with the given code. Shell functions win
+// over PATH, so the real CLI is never run.
+const FAILING_NPX = `npx() { printf '%s\n' "$FAKE_STDERR" >&2; return "$FAKE_EXIT"; }\n`;
+
+function runStep({ dbUrl = DB_URL, fakeStderr = '', fakeExit = 0, fake = FAILING_NPX, env = {} }) {
   return spawnSync('bash', ['-e', '-c', fake + scannerScript()], {
     cwd: ROOT,
-    env: { ...process.env, DEV_SUPABASE_DB_URL: dbUrl, FAKE_STDERR: fakeStderr, FAKE_EXIT: String(fakeExit) },
+    env: { ...process.env, DEV_SUPABASE_DB_URL: dbUrl, FAKE_STDERR: fakeStderr, FAKE_EXIT: String(fakeExit), ...env },
     encoding: 'utf8',
   });
 }
@@ -130,6 +137,43 @@ describe('CI security scanner step never prints the database address', () => {
     expect(shown).toContain('auth failed for password [hidden] and [hidden]');
     expect(shown).not.toContain('SEC@RET/PW');
     expect(shown).not.toContain('SEC%40RET%2FPW');
+  });
+
+  it('the step script ends at the scanner step, not in the next job', () => {
+    const step = scannerStepText();
+    expect(step).toMatch(/check-advisors\.mjs --db-url-mode[^\n]*\s*$/);
+    expect(step).not.toMatch(/\n {2}e2e:/);
+    expect(step).not.toMatch(/runs-on:/);
+  });
+
+  it.skipIf(!hasBash)('a well-formed secret with stray whitespace: the scan runs on the trimmed address and passes', () => {
+    // Stand-in CLI that succeeds: records the --db-url it was given and
+    // prints a clean advisor list (the dev sample) as JSON on stdout.
+    const argsFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'scan-step-')), 'db-url.txt');
+    const fake = [
+      'npx() {',
+      '  while [ "$#" -gt 0 ]; do',
+      `    if [ "$1" = "--db-url" ]; then printf '%s' "$2" >"$FAKE_ARGS_FILE"; fi`,
+      '    shift',
+      '  done',
+      '  cat "$FAKE_SAMPLE"',
+      '}',
+      '',
+    ].join('\n');
+    const run = runStep({
+      dbUrl: `${DB_URL} \n`,
+      fake,
+      env: {
+        FAKE_ARGS_FILE: argsFile,
+        FAKE_SAMPLE: path.join(ROOT, 'scripts', 'security-scan', 'samples', 'dev-linked.json'),
+      },
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain('Security scanner: PASS');
+    const received = fs.readFileSync(argsFile, 'utf8');
+    expect(received).toBe(DB_URL);
+    expect(received).not.toMatch(/\s/);
+    for (const line of shownLines(run)) expect(line).not.toContain('SECRETPW');
   });
 
   it.skipIf(!hasBash)('a missing secret still fails the step with the plain message', () => {

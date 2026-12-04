@@ -247,7 +247,7 @@ jobs:
           scan_out="$(mktemp)"
           scan_err="$(mktemp)"
           scan_status=0
-          npx --yes supabase@2.109.1 db advisors --db-url "$DEV_SUPABASE_DB_URL" --type security --level info -o json \
+          npx --yes supabase@2.109.1 db advisors --db-url "$db_url_trimmed" --type security --level info -o json \
             >"$scan_out" 2>"$scan_err" || scan_status=$?
           if [ -s "$scan_err" ]; then redact_db_url <"$scan_err" >&2; fi
           if [ "$scan_status" -ne 0 ]; then
