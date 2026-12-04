@@ -176,8 +176,11 @@ jobs:
       # Never print the CLI's stderr raw: on a bad address it echoes the whole
       # connection string, password included, and GitHub only masks exact
       # matches of the secret (a CI log leaked dev's password this way,
-      # 2026-12-03). The address, its trimmed form and its password are
-      # masked up front, and stderr is passed through redact_db_url (literal
+      # 2026-12-03). The address, its trimmed form and its password (and the
+      # password URL-decoded, if different) are masked up front, one line at
+      # a time so a stray newline in the secret can't print the rest of it.
+      # A secret with a line break inside it (not just around it) is refused
+      # before the scan runs. stderr is passed through redact_db_url (literal
       # secret values, then any postgres:// or postgresql:// address) before
       # it reaches the log. Tested in scripts/security-scan/ciScanStep.test.js.
       - name: Security scanner (spec 0091)
@@ -187,7 +190,34 @@ jobs:
         run: |
           set -euo pipefail
           db_url_raw="${DEV_SUPABASE_DB_URL:-}"
-          db_url_trimmed="$(printf '%s' "$db_url_raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          secret_values=()
+          # Mask a value one line at a time (CR or LF both split). A
+          # multi-line value is never echoed whole: ::add-mask:: would mask
+          # only its first line and print the rest as a plain log line.
+          mask_value() {
+            local line
+            while IFS= read -r line || [ -n "$line" ]; do
+              if [ -n "${line//[[:space:]]/}" ]; then
+                echo "::add-mask::$line"
+                secret_values+=("$line")
+              fi
+            done < <(printf '%s\n' "$1" | tr '\r' '\n')
+          }
+          mask_value "$db_url_raw"
+          # Strip surrounding whitespace (newlines included) with bash
+          # patterns, not a per-line sed.
+          db_url_trimmed="${db_url_raw#"${db_url_raw%%[![:space:]]*}"}"
+          db_url_trimmed="${db_url_trimmed%"${db_url_trimmed##*[![:space:]]}"}"
+          if [ -z "$db_url_trimmed" ]; then
+            echo "::error::The DEV_SUPABASE_DB_URL secret is not set, so the security scanner can't run. Add it in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          case "$db_url_trimmed" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::The DEV_SUPABASE_DB_URL secret has a line break inside it, so the security scanner can't use it. Re-enter it as one line in GitHub -> Settings -> Secrets and variables -> Actions."
+              exit 1
+              ;;
+          esac
           db_pw=""
           case "$db_url_trimmed" in
             *://*:*@*)
@@ -196,21 +226,24 @@ jobs:
               db_pw="${db_pw#*:}"
               ;;
           esac
-          for secret_value in "$db_url_raw" "$db_url_trimmed" "$db_pw"; do
-            if [ -n "$secret_value" ]; then echo "::add-mask::$secret_value"; fi
-          done
+          # A URL-encoded password (e.g. %40 for @) can show up decoded.
+          db_pw_decoded=""
+          if [ -n "$db_pw" ]; then
+            db_pw_decoded="$(DB_PW="$db_pw" node -e 'try { process.stdout.write(decodeURIComponent(process.env.DB_PW)); } catch {}' || true)"
+          fi
+          # Longest first, so the whole address is hidden before its password.
+          secret_values=("$db_url_raw" "${secret_values[@]}")
+          mask_value "$db_url_trimmed"
+          mask_value "$db_pw"
+          if [ "$db_pw_decoded" != "$db_pw" ]; then mask_value "$db_pw_decoded"; fi
           redact_db_url() {
             local text secret_value
             text="$(cat)"
-            for secret_value in "$db_url_raw" "$db_url_trimmed" "$db_pw"; do
+            for secret_value in "${secret_values[@]}"; do
               if [ -n "$secret_value" ]; then text="${text//"$secret_value"/[hidden]}"; fi
             done
             printf '%s\n' "$text" | sed -E 's#[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?://[^[:space:]]*#postgresql://[hidden]#g'
           }
-          if [ -z "$db_url_trimmed" ]; then
-            echo "::error::The DEV_SUPABASE_DB_URL secret is not set, so the security scanner can't run. Add it in GitHub -> Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
           scan_out="$(mktemp)"
           scan_err="$(mktemp)"
           scan_status=0

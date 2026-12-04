@@ -47,19 +47,48 @@ const LEVELS = new Set(['ERROR', 'WARN', 'INFO']);
 // echoes the whole connection string (password included) on some failures,
 // and GitHub only masks exact matches of a secret (a CI log leaked dev's
 // password this way, 2026-12-03). Each non-empty `secrets` value is replaced
-// literally first, then any postgres:// or postgresql:// address.
+// literally first (as given, trimmed, each of its lines, and, for an
+// address, its password both as written and URL-decoded), then any
+// postgres:// or postgresql:// address.
 export const HIDDEN_DB_URL = 'postgresql://[hidden]';
+
+// The password in `scheme://user:password@host...`: after "://", before the
+// last "@", after the first ":". Returns [] if there isn't one.
+export function connectionPasswords(url) {
+  const value = String(url ?? '').replace(/[\r\n]/g, '').trim();
+  const m = /^[^:]*:\/\/(.*)@/s.exec(value);
+  if (!m) return [];
+  const colon = m[1].indexOf(':');
+  if (colon === -1) return [];
+  const pw = m[1].slice(colon + 1);
+  if (pw === '') return [];
+  const out = [pw];
+  try {
+    const decoded = decodeURIComponent(pw);
+    if (decoded !== pw && decoded.trim() !== '') out.push(decoded);
+  } catch {
+    // not valid percent-encoding; the password as written is still hidden
+  }
+  return out;
+}
+
+function secretVariants(secret) {
+  const value = String(secret ?? '');
+  if (value.trim() === '') return [];
+  const lines = value.split(/[\r\n]+/).flatMap((l) => [l, l.trim()]);
+  const joined = value.replace(/[\r\n]/g, '').trim();
+  return [value, value.trim(), joined, ...lines, ...connectionPasswords(value)].filter((v) => v.trim() !== '');
+}
+
 export function redactConnectionStrings(text, secrets = []) {
   let out = String(text ?? '');
-  for (const secret of secrets) {
-    const value = String(secret ?? '');
-    if (value.trim() === '') continue;
-    for (const v of new Set([value, value.trim()])) out = out.split(v).join('[hidden]');
-  }
+  const values = [...new Set(secrets.flatMap(secretVariants))].sort((a, b) => b.length - a.length);
+  for (const v of values) out = out.split(v).join('[hidden]');
   return out.replace(/postgres(?:ql)?:\/\/\S*/gi, HIDDEN_DB_URL);
 }
 
-// Values from the environment that must never be printed.
+// Values from the environment that must never be printed (with their
+// passwords, see redactConnectionStrings).
 function envSecrets() {
   return [process.env.DEV_SUPABASE_DB_URL, process.env.SUPABASE_DB_URL];
 }

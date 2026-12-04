@@ -45,7 +45,9 @@ describe('CI security scanner step never prints the database address', () => {
     const script = scannerScript();
     expect(script).not.toMatch(/cat "\$scan_err"/);
     expect(script).toMatch(/redact_db_url <"\$scan_err" >&2/);
-    expect(script).toMatch(/::add-mask::\$secret_value/);
+    expect(script).toMatch(/::add-mask::\$line/);
+    // Never echo a whole (possibly multi-line) value as a mask.
+    expect(script).not.toMatch(/::add-mask::\$(secret_value|db_url|db_pw)/);
     expect(script).not.toMatch(/set -x/);
   });
 
@@ -83,6 +85,51 @@ describe('CI security scanner step never prints the database address', () => {
     expect(output).toContain('::add-mask::SECRETPW');
     const shown = output.split(/\r?\n/).filter((l) => !l.startsWith('::add-mask::')).join('\n');
     expect(shown).not.toContain('SECRETPW');
+  });
+
+  // Every line that GitHub will actually show (anything but ::add-mask::).
+  const shownLines = (run) => (run.stdout + run.stderr).split(/\r?\n/).filter((l) => !l.startsWith('::add-mask::'));
+  const ADDRESS_PARTS = ['SECRETPW', 'postgres.abc', 'host:5432', 'st:5432'];
+
+  it.skipIf(!hasBash)('a secret with a leading newline: neither the password nor the address is shown', () => {
+    const dbUrl = `\n${DB_URL}`;
+    const run = runStep({ dbUrl, fakeStderr: `failed to parse connection string: ${dbUrl}`, fakeExit: 1 });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain(`::add-mask::${DB_URL}`);
+    expect(run.stdout).not.toMatch(/^::add-mask::$/m);
+    for (const line of shownLines(run)) {
+      for (const part of ADDRESS_PARTS) expect(line).not.toContain(part);
+    }
+  });
+
+  it.skipIf(!hasBash)('a secret with a newline inside it is refused, and none of it is shown', () => {
+    for (const dbUrl of ['postgresql://postgres.abc:SECRETPW@ho\nst:5432/postgres', 'postgresql://postgres.abc:SECRETPW@ho\r\nst:5432/postgres']) {
+      const run = runStep({ dbUrl, fakeStderr: `failed to parse connection string: ${dbUrl}`, fakeExit: 1 });
+      expect(run.status).toBe(1);
+      expect(run.stdout).toContain('has a line break inside it');
+      // The scan never ran, so the stand-in CLI's echo is absent.
+      expect(run.stderr).not.toContain('failed to parse connection string');
+      expect(run.stdout).toContain('::add-mask::postgresql://postgres.abc:SECRETPW@ho');
+      expect(run.stdout).toContain('::add-mask::st:5432/postgres');
+      for (const line of shownLines(run)) {
+        for (const part of ADDRESS_PARTS) expect(line).not.toContain(part);
+      }
+    }
+  });
+
+  it.skipIf(!hasBash)('a URL-encoded password is masked and hidden in decoded form too', () => {
+    const run = runStep({
+      dbUrl: 'postgresql://postgres.abc:SEC%40RET%2FPW@host:5432/postgres',
+      fakeStderr: 'auth failed for password SEC@RET/PW and SEC%40RET%2FPW',
+      fakeExit: 1,
+    });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain('::add-mask::SEC%40RET%2FPW');
+    expect(run.stdout).toContain('::add-mask::SEC@RET/PW');
+    const shown = shownLines(run).join('\n');
+    expect(shown).toContain('auth failed for password [hidden] and [hidden]');
+    expect(shown).not.toContain('SEC@RET/PW');
+    expect(shown).not.toContain('SEC%40RET%2FPW');
   });
 
   it.skipIf(!hasBash)('a missing secret still fails the step with the plain message', () => {

@@ -2,7 +2,9 @@
 // No network: samples/dev-linked.json is dev's real scanner output
 // (`supabase db advisors --linked --type security --level info -o json`,
 // saved 2026-12-03); other samples are built from it.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +12,7 @@ import {
   ACCEPTED_PATH,
   checkAdvisors,
   cliAdvisorText,
+  connectionPasswords,
   parseAccepted,
   parseAdvisorOutput,
   parseArgs,
@@ -238,6 +241,45 @@ describe('redactConnectionStrings', () => {
     expect(redactConnectionStrings('pw SECRETPW here', ['SECRETPW'])).toBe('pw [hidden] here');
     expect(redactConnectionStrings(`bad: ${secret.trim()} end`, [secret])).toBe('bad: [hidden] end');
     expect(redactConnectionStrings('nothing to hide', [undefined, '', '   '])).toBe('nothing to hide');
+  });
+
+  it('hides the bare password of an address secret, as written and URL-decoded', () => {
+    const url = 'postgresql://postgres.abc:SEC%40RET%2FPW@host:5432/postgres';
+    expect(connectionPasswords(url)).toEqual(['SEC%40RET%2FPW', 'SEC@RET/PW']);
+    expect(connectionPasswords('postgresql://postgres.abc:SECRETPW@host/db')).toEqual(['SECRETPW']);
+    expect(connectionPasswords('postgresql://host/db')).toEqual([]);
+    expect(connectionPasswords('not a url')).toEqual([]);
+    expect(connectionPasswords('postgresql://u:bad%zz@h')).toEqual(['bad%zz']);
+    expect(redactConnectionStrings('auth SEC@RET/PW and SEC%40RET%2FPW', [url])).toBe('auth [hidden] and [hidden]');
+    expect(redactConnectionStrings('Error: auth SECRETPW', ['postgresql://postgres.abc:SECRETPW@host/db'])).toBe(
+      'Error: auth [hidden]',
+    );
+  });
+
+  it('hides each line of a secret with newlines in it', () => {
+    const secret = 'postgresql://postgres.abc:SECRETPW@ho\nst:5432/postgres';
+    const out = redactConnectionStrings('a postgres.abc:SECRETPW@ho b st:5432/postgres c', [secret]);
+    expect(out).not.toContain('SECRETPW');
+    expect(out).not.toContain('st:5432');
+  });
+
+  it('the command line never prints the password from DEV_SUPABASE_DB_URL / SUPABASE_DB_URL', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-advisors-'));
+    const file = path.join(dir, 'out.json');
+    fs.writeFileSync(file, 'Error: auth SECRETPW');
+    try {
+      for (const name of ['DEV_SUPABASE_DB_URL', 'SUPABASE_DB_URL']) {
+        const run = spawnSync(process.execPath, [path.join(HERE, 'check-advisors.mjs'), file], {
+          env: { ...process.env, DEV_SUPABASE_DB_URL: '', SUPABASE_DB_URL: '', [name]: 'postgresql://postgres.abc:SECRETPW@host:5432/postgres' },
+          encoding: 'utf8',
+        });
+        expect(run.status).toBe(1);
+        expect(run.stdout).toContain('Security scanner: FAIL');
+        expect(run.stdout + run.stderr).not.toContain('SECRETPW');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('leaves ordinary text alone and copes with non-strings', () => {
