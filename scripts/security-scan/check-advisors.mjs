@@ -6,6 +6,7 @@
 //     | node scripts/security-scan/check-advisors.mjs
 //   node scripts/security-scan/check-advisors.mjs advisors.json
 //   ... | node scripts/security-scan/check-advisors.mjs --db-url-mode
+//   node scripts/security-scan/check-advisors.mjs --cli-stderr err.txt out.txt
 //
 // Options:
 //   --db-url-mode      the scan was run with --db-url, which can't see Auth
@@ -13,13 +14,21 @@
 //                      not listed as "no longer seen" in this mode
 //   --accepted <path>  use a different accepted list (default:
 //                      supabase/security-advisor-accepted.json)
+//   --cli-stderr <path> the scanner's stderr, saved to a file. Pass it only
+//                      after the scanner exited 0 (CI checks that first).
+//                      With it, empty output plus "No issues found" on
+//                      stderr is a clean scan (the CLI prints nothing to
+//                      stdout when there are no findings); empty output with
+//                      any other stderr still fails.
 //
 // Rules:
 //   INFO  is printed, never fails.
 //   ERROR always fails, even if its cache_key is on the accepted list.
 //   WARN  fails unless its cache_key is on the accepted list.
 //   An accepted entry with no written reason fails the whole check.
-//   Empty or invalid scanner output fails (never reported as clean).
+//   Empty or invalid scanner output fails (never reported as clean), except
+//   the CLI's own "nothing found" shape: exit 0, empty stdout and
+//   "No issues found" on stderr (see cliAdvisorText()).
 //   Accepted entries no longer seen are listed as a warning only.
 //
 // Exit codes: 0 pass, 1 fail. Adding to the accepted list is PROTECTED work
@@ -60,6 +69,22 @@ export function parseAdvisorOutput(text) {
     }
   }
   return { lints: data };
+}
+
+// When `supabase db advisors -o json` finds nothing it prints 0 bytes to
+// stdout and "No issues found" on stderr, exit 0. Turn one CLI run into the
+// text to check: { text } or { error }. Only that exact shape becomes an
+// empty findings list; a non-zero exit, or empty stdout with any other
+// stderr, is an error (never clean).
+export const NO_ISSUES_MARKER = 'No issues found';
+export function cliAdvisorText({ exitCode, stdout, stderr }) {
+  if (exitCode !== 0) {
+    return { error: `scanner exited with code ${exitCode} (the scan failed)` };
+  }
+  const out = String(stdout ?? '');
+  if (out.trim() !== '') return { text: out };
+  if (String(stderr ?? '').includes(NO_ISSUES_MARKER)) return { text: '[]' };
+  return { error: 'scanner output is empty (did the scan fail?)' };
 }
 
 // Parse and validate the accepted list. Returns { entries, errors }.
@@ -147,9 +172,17 @@ export function formatResult(result) {
 }
 
 // Full run from text inputs. Returns { code, report }.
-export function runCheck({ advisorText, acceptedText, dbUrlMode = false }) {
+// `cliStderr` (optional): the scanner's stderr from a run that exited 0;
+// see cliAdvisorText().
+export function runCheck({ advisorText, acceptedText, dbUrlMode = false, cliStderr = null }) {
   const { entries, errors: acceptedErrors } = parseAccepted(acceptedText);
-  const parsed = parseAdvisorOutput(advisorText);
+  let parsed;
+  if (cliStderr === null) {
+    parsed = parseAdvisorOutput(advisorText);
+  } else {
+    const cli = cliAdvisorText({ exitCode: 0, stdout: advisorText, stderr: cliStderr });
+    parsed = cli.error ? { error: cli.error } : parseAdvisorOutput(cli.text);
+  }
   if (parsed.error) {
     const extra = acceptedErrors.map((m) => `FAIL accepted list: ${m}`);
     return { code: 1, report: [...extra, `FAIL ${parsed.error}`, 'Security scanner: FAIL'].join('\n') };
@@ -159,7 +192,7 @@ export function runCheck({ advisorText, acceptedText, dbUrlMode = false }) {
 }
 
 export function parseArgs(argv) {
-  const opts = { dbUrlMode: false, acceptedPath: ACCEPTED_PATH, file: null };
+  const opts = { dbUrlMode: false, acceptedPath: ACCEPTED_PATH, file: null, cliStderrPath: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--db-url-mode') opts.dbUrlMode = true;
@@ -167,6 +200,10 @@ export function parseArgs(argv) {
       const next = argv[++i];
       if (!next) throw new Error('--accepted needs a path');
       opts.acceptedPath = next;
+    } else if (arg === '--cli-stderr') {
+      const next = argv[++i];
+      if (!next) throw new Error('--cli-stderr needs a path');
+      opts.cliStderrPath = next;
     } else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`);
     else if (opts.file) throw new Error('only one input file may be given');
     else opts.file = arg;
@@ -190,7 +227,8 @@ if (invokedDirectly) {
     const opts = parseArgs(process.argv.slice(2));
     const acceptedText = fs.readFileSync(opts.acceptedPath, 'utf8');
     const advisorText = opts.file ? fs.readFileSync(opts.file, 'utf8') : await readStdin();
-    return runCheck({ advisorText, acceptedText, dbUrlMode: opts.dbUrlMode });
+    const cliStderr = opts.cliStderrPath ? fs.readFileSync(opts.cliStderrPath, 'utf8') : null;
+    return runCheck({ advisorText, acceptedText, dbUrlMode: opts.dbUrlMode, cliStderr });
   })().then(
     ({ code, report }) => {
       console.log(report);

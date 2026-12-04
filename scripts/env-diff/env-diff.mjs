@@ -14,6 +14,8 @@
 //      (checked by scripts/security-scan/check-advisors.mjs, linked mode,
 //      so "linked_only" entries apply). A scan that fails or returns
 //      invalid output counts as "could not read" (exit 2), never all clear.
+//      The one empty output that counts as clean is the CLI's own "nothing
+//      found" shape: exit 0, empty stdout, "No issues found" on stderr.
 //
 // Usage:
 //   node scripts/env-diff/env-diff.mjs                 # all three projects
@@ -40,6 +42,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ACCEPTED_PATH as SCANNER_ACCEPTED_PATH,
   checkAdvisors,
+  cliAdvisorText,
   parseAccepted,
   parseAdvisorOutput,
 } from '../security-scan/check-advisors.mjs';
@@ -498,18 +501,19 @@ function defaultSpawn(args, options, done) {
 }
 
 /**
- * Run `supabase <args>`; resolves stdout, rejects with a message ending in
- * the tail of the CLI's output. `spawn(args, options, done)` is replaceable
+ * Run `supabase <args>`; resolves stdout (or { stdout, stderr } with
+ * `withStderr`), rejects with a message ending in the tail of the CLI's
+ * output when it exits non-zero. `spawn(args, options, done)` is replaceable
  * for tests.
  */
-export function runSupabase(args, { spawn = defaultSpawn } = {}) {
+export function runSupabase(args, { spawn = defaultSpawn, withStderr = false } = {}) {
   const options = { maxBuffer: 64 * 1024 * 1024, windowsHide: true };
   return new Promise((resolve, reject) => {
     spawn(args, options, (err, stdout, stderr) => {
       if (err) {
         reject(new Error(`supabase ${args.slice(0, 2).join(' ')} failed: ${failureTail(err, stdout, stderr)}`));
       } else {
-        resolve(String(stdout));
+        resolve(withStderr ? { stdout: String(stdout ?? ''), stderr: String(stderr ?? '') } : String(stdout));
       }
     });
   });
@@ -519,7 +523,9 @@ export function runSupabase(args, { spawn = defaultSpawn } = {}) {
  * Fetch one project's inventory rows and security scanner output through a
  * throwaway link folder. Returns { inventory: rows, advisors } where
  * advisors is { text } or, if the scan itself failed, { error } (the
- * inventory is still compared; R6 counts as "could not read").
+ * inventory is still compared; R6 counts as "could not read"). The scan is
+ * run with `withStderr` so cliAdvisorText() can tell the CLI's "No issues
+ * found" (exit 0, empty stdout) from a scan that printed nothing.
  */
 export async function cliFetcher(project, { run = runSupabase, sqlPath = INVENTORY_SQL_PATH } = {}) {
   const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-diff-'));
@@ -531,7 +537,10 @@ export async function cliFetcher(project, { run = runSupabase, sqlPath = INVENTO
     const inventory = extractRows(await run(queryArgs));
     let advisors;
     try {
-      advisors = { text: await run(advisorArgs) };
+      const scan = await run(advisorArgs, { withStderr: true });
+      if (!scan || typeof scan !== 'object') throw new Error('security scan returned no output');
+      // run() rejects on a non-zero exit, so reaching here means exit 0.
+      advisors = cliAdvisorText({ exitCode: 0, stdout: scan.stdout, stderr: scan.stderr });
     } catch (err) {
       advisors = { error: err?.message ?? String(err) };
     }

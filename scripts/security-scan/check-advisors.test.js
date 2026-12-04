@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ACCEPTED_PATH,
   checkAdvisors,
+  cliAdvisorText,
   parseAccepted,
   parseAdvisorOutput,
   parseArgs,
@@ -147,14 +148,70 @@ describe('bad scanner output is never "clean"', () => {
   });
 });
 
+// QA finding: with no findings the CLI prints 0 bytes to stdout and
+// "No issues found" on stderr, exit 0. Only that exact shape is clean.
+const NO_ISSUES_STDERR = 'Connecting to remote database...\nNo issues found\n';
+
+describe('the CLI\'s "No issues found" shape', () => {
+  it('empty stdout + "No issues found" on stderr + exit 0 is a clean empty list', () => {
+    expect(cliAdvisorText({ exitCode: 0, stdout: '', stderr: NO_ISSUES_STDERR })).toEqual({ text: '[]' });
+    const { code, report } = runCheck({ advisorText: '', acceptedText: '[]', cliStderr: NO_ISSUES_STDERR });
+    expect(code).toBe(0);
+    expect(report).toContain('Security scanner: PASS (0 accepted warnings, 0 info)');
+  });
+
+  it('a clean scan still lists accepted entries no longer seen, without failing', () => {
+    const { code, report } = runCheck({ advisorText: '\n', acceptedText: ACCEPTED_TEXT, cliStderr: NO_ISSUES_STDERR });
+    expect(code).toBe(0);
+    expect(report).toContain('note accepted entry no longer seen');
+  });
+
+  it('a clean scan still fails on an accepted entry with no reason', () => {
+    const acceptedText = JSON.stringify([{ cache_key: 'x', reason: '' }]);
+    const { code } = runCheck({ advisorText: '', acceptedText, cliStderr: NO_ISSUES_STDERR });
+    expect(code).toBe(1);
+  });
+
+  it.each([
+    ['empty stderr', ''],
+    ['some other message', 'Connecting to remote database...\nfailed to connect\n'],
+  ])('empty stdout + exit 0 + %s fails (never clean)', (_label, stderr) => {
+    expect(cliAdvisorText({ exitCode: 0, stdout: '', stderr }).error).toContain('scanner output is empty');
+    const { code, report } = runCheck({ advisorText: '', acceptedText: '[]', cliStderr: stderr });
+    expect(code).toBe(1);
+    expect(report).toContain('FAIL scanner output is empty');
+    expect(report).toContain('Security scanner: FAIL');
+  });
+
+  it('a non-zero exit fails even with empty stdout and "No issues found" on stderr', () => {
+    expect(cliAdvisorText({ exitCode: 1, stdout: '', stderr: NO_ISSUES_STDERR })).toEqual({
+      error: 'scanner exited with code 1 (the scan failed)',
+    });
+    expect(cliAdvisorText({ exitCode: 2, stdout: '[]', stderr: '' }).error).toContain('code 2');
+  });
+
+  it('non-empty stdout is checked as usual, whatever stderr says', () => {
+    expect(cliAdvisorText({ exitCode: 0, stdout: DEV_SAMPLE, stderr: NO_ISSUES_STDERR })).toEqual({ text: DEV_SAMPLE });
+    const bad = runCheck({ advisorText: 'not json', acceptedText: '[]', cliStderr: NO_ISSUES_STDERR });
+    expect(bad.code).toBe(1);
+    const error = JSON.stringify([lint('ERROR', 'rls_disabled_in_public_public_x')]);
+    expect(runCheck({ advisorText: error, acceptedText: '[]', cliStderr: NO_ISSUES_STDERR }).code).toBe(1);
+  });
+
+  it('without --cli-stderr, empty input still fails', () => {
+    expect(runCheck({ advisorText: '', acceptedText: '[]' }).code).toBe(1);
+  });
+});
+
 describe('parseArgs', () => {
   it('reads the flags and an optional file', () => {
-    expect(parseArgs([])).toEqual({ dbUrlMode: false, acceptedPath: ACCEPTED_PATH, file: null });
-    expect(parseArgs(['--db-url-mode', 'x.json', '--accepted', 'a.json'])).toEqual({
-      dbUrlMode: true, acceptedPath: 'a.json', file: 'x.json',
+    expect(parseArgs([])).toEqual({ dbUrlMode: false, acceptedPath: ACCEPTED_PATH, file: null, cliStderrPath: null });
+    expect(parseArgs(['--db-url-mode', 'x.json', '--accepted', 'a.json', '--cli-stderr', 'e.txt'])).toEqual({
+      dbUrlMode: true, acceptedPath: 'a.json', file: 'x.json', cliStderrPath: 'e.txt',
     });
     expect(() => parseArgs(['--nope'])).toThrow();
     expect(() => parseArgs(['--accepted'])).toThrow();
+    expect(() => parseArgs(['--cli-stderr'])).toThrow();
     expect(() => parseArgs(['a', 'b'])).toThrow();
   });
 });

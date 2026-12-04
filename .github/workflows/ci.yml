@@ -164,9 +164,13 @@ jobs:
       # supabase/security-advisor-accepted.json with a written reason
       # (adding to that list is PROTECTED work). --db-url can't see Auth
       # settings, so --db-url-mode skips "linked_only" entries when listing
-      # accepted entries no longer seen. pipefail: a failed scan can't pipe
-      # empty output into a pass (the checker also fails on empty input).
-      # The URL is passed only through the environment, never printed.
+      # accepted entries no longer seen. The scan's stdout and stderr go to
+      # temp files and a non-zero exit fails the step before the checker
+      # runs. When nothing is found the CLI prints nothing to stdout and
+      # "No issues found" on stderr (exit 0); --cli-stderr lets the checker
+      # count only that exact shape as clean. Empty output with any other
+      # stderr still fails. The URL is passed only through the environment,
+      # never printed.
       - name: Security scanner (spec 0091)
         env:
           DEV_SUPABASE_DB_URL: ${{ secrets.DEV_SUPABASE_DB_URL }}
@@ -177,8 +181,17 @@ jobs:
             echo "::error::The DEV_SUPABASE_DB_URL secret is not set, so the security scanner can't run. Add it in GitHub -> Settings -> Secrets and variables -> Actions."
             exit 1
           fi
+          scan_out="$(mktemp)"
+          scan_err="$(mktemp)"
+          scan_status=0
           npx --yes supabase@2.109.1 db advisors --db-url "$DEV_SUPABASE_DB_URL" --type security --level info -o json \
-            | node scripts/security-scan/check-advisors.mjs --db-url-mode
+            >"$scan_out" 2>"$scan_err" || scan_status=$?
+          cat "$scan_err" >&2
+          if [ "$scan_status" -ne 0 ]; then
+            echo "::error::The security scanner exited with code $scan_status, so the scan failed."
+            exit 1
+          fi
+          node scripts/security-scan/check-advisors.mjs --db-url-mode --cli-stderr "$scan_err" "$scan_out"
 
   e2e:
     runs-on: ubuntu-latest

@@ -406,11 +406,11 @@ describe('CLI fetcher (FR5: never touches the repo link)', () => {
   it('runs link, query, then the security scan in a temp folder with config.toml, then deletes it', async () => {
     const seen = [];
     const { inventory: rows, advisors } = await cliFetcher(PROJECTS[0], {
-      run: async (args) => {
+      run: async (args, opts) => {
         const workdir = args[args.indexOf('--workdir') + 1];
-        seen.push({ args, configExists: fs.existsSync(path.join(workdir, 'supabase', 'config.toml')) });
+        seen.push({ args, opts, configExists: fs.existsSync(path.join(workdir, 'supabase', 'config.toml')) });
         if (args[0] === 'link') return '';
-        if (args[1] === 'advisors') return CLEAN_SCAN;
+        if (args[1] === 'advisors') return { stdout: CLEAN_SCAN, stderr: '' };
         return 'Initialising login role...\n' + JSON.stringify({ boundary: 'b', rows: baseRows(), warning: 'untrusted' });
       },
     });
@@ -418,6 +418,7 @@ describe('CLI fetcher (FR5: never touches the repo link)', () => {
     expect(advisors).toEqual({ text: CLEAN_SCAN });
     expect(seen.map((s) => s.args.slice(0, 2).join(' '))).toEqual(['link --project-ref', 'db query', 'db advisors']);
     expect(seen[2].args).toEqual(expect.arrayContaining(['--linked', '--type', 'security', '--level', 'info', '-o', 'json']));
+    expect(seen[2].opts).toEqual({ withStderr: true });
     expect(seen.every((s) => s.configExists)).toBe(true);
     const workdir = seen[0].args[seen[0].args.indexOf('--workdir') + 1];
     expect(path.resolve(workdir).startsWith(path.resolve(HERE, '..', '..'))).toBe(false);
@@ -454,6 +455,14 @@ describe('CLI fetcher (FR5: never touches the repo link)', () => {
     await expect(runSupabase(['db', 'query'], { spawn })).rejects.toThrow(
       'supabase db query failed: Connecting... | Error: password authentication failed',
     );
+  });
+
+  it('runSupabase resolves stdout and stderr with withStderr', async () => {
+    const spawn = (_args, _opts, done) => done(null, '', 'No issues found\n');
+    await expect(runSupabase(['db', 'advisors'], { spawn, withStderr: true })).resolves.toEqual({
+      stdout: '',
+      stderr: 'No issues found\n',
+    });
   });
 
   it('runSupabase resolves stdout on success', async () => {
@@ -891,6 +900,54 @@ describe('R6 security scanner (spec 0091, AC10)', () => {
       expectedText: JSON.stringify([{ kind: 'R6', item: UNACCEPTED_KEY, reason: 'trying to hide it' }]),
     });
     expect(code).toBe(1);
+  });
+
+  // QA finding: with no findings the CLI prints 0 bytes to stdout and
+  // "No issues found" on stderr, exit 0. Only that shape is clean.
+  const fetchWithScan = (scan) =>
+    cliFetcher(PROJECTS[0], {
+      run: async (args) => {
+        if (args[0] === 'link') return '';
+        if (args[1] === 'advisors') return scan();
+        return JSON.stringify({ rows: baseRows() });
+      },
+    });
+
+  it('empty stdout + exit 0 + "No issues found" on stderr is a clean scan (R6 passes)', async () => {
+    const fetched = await fetchWithScan(() => ({ stdout: '', stderr: 'Connecting...\nNo issues found\n' }));
+    expect(fetched.advisors).toEqual({ text: '[]' });
+    const { code, report } = await run({
+      argv: ['--only', 'dev'],
+      fetcher: async () => fetched,
+      expectedText: '[]',
+      acceptedText: '[]',
+    });
+    expect(code).toBe(0);
+    expect(report).not.toContain('COULD NOT READ');
+  });
+
+  it.each([
+    ['empty stderr', ''],
+    ['some other message', 'Connecting...\nsomething went wrong\n'],
+  ])('empty stdout + exit 0 + %s: could not read (exit 2)', async (_label, stderr) => {
+    const fetched = await fetchWithScan(() => ({ stdout: '', stderr }));
+    expect(fetched.advisors.error).toContain('scanner output is empty');
+    const { code, report } = await run({ argv: ['--only', 'dev'], fetcher: async () => fetched, expectedText: '[]', acceptedText: '[]' });
+    expect(code).toBe(2);
+    expect(report).toContain('COULD NOT READ dev (R6 security scanner)');
+  });
+
+  it('empty stdout + non-zero exit, even with "No issues found": could not read (exit 2)', async () => {
+    const spawn = (args, _opts, done) => {
+      if (args[0] === 'link') return done(null, '', '');
+      if (args[1] === 'advisors') return done(Object.assign(new Error('Command failed'), { code: 1 }), '', 'No issues found\n');
+      return done(null, JSON.stringify({ rows: baseRows() }), '');
+    };
+    const fetched = await cliFetcher(PROJECTS[0], { run: (args, opts) => runSupabase(args, { ...opts, spawn }) });
+    expect(fetched.advisors.error).toContain('supabase db advisors failed');
+    const { code, report } = await run({ argv: ['--only', 'dev'], fetcher: async () => fetched, expectedText: '[]', acceptedText: '[]' });
+    expect(code).toBe(2);
+    expect(report).toContain('COULD NOT READ dev (R6 security scanner)');
   });
 
   it('cliFetcher keeps the inventory when only the scan fails, and still deletes the temp folder', async () => {
