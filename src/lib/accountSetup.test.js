@@ -8,8 +8,9 @@ const invoke = vi.fn();
 const getSession = vi.fn();
 const signInWithPassword = vi.fn();
 const signOut = vi.fn();
+const updateUser = vi.fn();
 vi.mock('@/api/supabaseClient', () => ({
-  supabase: { functions: { invoke }, auth: { getSession, signInWithPassword, signOut } },
+  supabase: { functions: { invoke }, auth: { getSession, signInWithPassword, signOut, updateUser } },
 }));
 const reportClientError = vi.fn();
 vi.mock('@/lib/errorMonitoring', async () => {
@@ -25,8 +26,12 @@ const {
   GENERIC_ERROR,
   PASSWORD_LENGTH_ERROR,
   PASSWORD_BREACHED_ERROR,
+  SAME_PASSWORD_ERROR,
+  RESET_LINK_EXPIRED_ERROR,
   MIN_PASSWORD_LENGTH,
   MAX_PASSWORD_LENGTH,
+  passwordLengthError,
+  setNewPassword,
 } = await import('./accountSetup');
 
 // A supabase-js FunctionsHttpError look-alike: the function's JSON body
@@ -43,6 +48,7 @@ beforeEach(() => {
   getSession.mockReset();
   signInWithPassword.mockReset();
   signOut.mockReset();
+  updateUser.mockReset();
   signOut.mockResolvedValue({ error: null });
   reportClientError.mockReset();
   getSession.mockResolvedValue({ data: { session: { user: { email: 'owner@example.com' } } } });
@@ -290,6 +296,157 @@ describe('inviteDestination', () => {
   });
 });
 
+describe('passwordLengthError (spec 0090: 8 characters to 72 UTF-8 bytes)', () => {
+  it.each([
+    ['8 ASCII characters', 'a'.repeat(8)],
+    ['72 ASCII characters', 'a'.repeat(72)],
+    ["36 'é' (72 bytes)", 'é'.repeat(36)],
+  ])('accepts %s', (_label, pw) => {
+    expect(passwordLengthError(pw)).toBeNull();
+  });
+  it.each([
+    ['7 characters', 'a'.repeat(7)],
+    ['73 ASCII characters', 'a'.repeat(73)],
+    ["40 'é' (40 characters, 80 bytes)", 'é'.repeat(40)],
+    ['a non-string', 12345678],
+    ['undefined', undefined],
+  ])('refuses %s with the approved message', (_label, pw) => {
+    expect(passwordLengthError(pw)).toBe(PASSWORD_LENGTH_ERROR);
+  });
+});
+
+// The reset page (SetPasswordForm.jsx) saves through setNewPassword()
+// (spec 0090 FR5, AC8). supabase-js's AuthWeakPasswordError carries
+// code 'weak_password' and a reasons list.
+const weakPassword = (reasons) => ({
+  data: { user: null },
+  error: { name: 'AuthWeakPasswordError', message: 'Supabase raw text', status: 422, code: 'weak_password', reasons },
+});
+
+describe('setNewPassword (reset page, spec 0090 AC8)', () => {
+  it.each([
+    ['7 characters', 'a'.repeat(7)],
+    ['73 characters', 'a'.repeat(73)],
+  ])('refuses %s with the length message without calling Supabase', async (_label, pw) => {
+    expect(await setNewPassword(pw)).toEqual({ ok: false, error: PASSWORD_LENGTH_ERROR });
+    expect(updateUser).not.toHaveBeenCalled();
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it('shows the breached message when Supabase refuses a pwned password', async () => {
+    updateUser.mockResolvedValue(weakPassword(['pwned']));
+    expect(await setNewPassword('password123')).toEqual({ ok: false, error: PASSWORD_BREACHED_ERROR });
+    expect(updateUser).toHaveBeenCalledWith({ password: 'password123' });
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it('shows the length message when Supabase refuses on length', async () => {
+    updateUser.mockResolvedValue(weakPassword(['length']));
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: PASSWORD_LENGTH_ERROR });
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it("shows the generic message and reports any other error, never Supabase's text", async () => {
+    const err = { name: 'AuthApiError', message: 'Supabase raw text', status: 500, code: 'unexpected_failure' };
+    updateUser.mockResolvedValue({ data: { user: null }, error: err });
+    const result = await setNewPassword('a'.repeat(8));
+    expect(result).toEqual({ ok: false, error: GENERIC_ERROR });
+    expect(JSON.stringify(result)).not.toContain('Supabase raw text');
+    expect(reportClientError).toHaveBeenCalledTimes(1);
+    expect(reportClientError).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ feature: expect.any(String), note: expect.any(String) }),
+    );
+  });
+
+  it('shows the generic message and reports when updateUser throws', async () => {
+    updateUser.mockRejectedValue(new Error('network down'));
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: GENERIC_ERROR });
+    expect(reportClientError).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns ok when Supabase saves the password (72 characters accepted)', async () => {
+    updateUser.mockResolvedValue({ data: { user: {} }, error: null });
+    expect(await setNewPassword('a'.repeat(72))).toEqual({ ok: true });
+    expect(updateUser).toHaveBeenCalledWith({ password: 'a'.repeat(72) });
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+});
+
+describe('spec 0090 QA edge cases', () => {
+  it.each([
+    ['18 four-byte emoji (36 UTF-16 units, 72 bytes)', '🐾'.repeat(18), null],
+    ['18 emoji + 1 ASCII (73 bytes)', `${'🐾'.repeat(18)}a`, PASSWORD_LENGTH_ERROR],
+    ['an empty string', '', PASSWORD_LENGTH_ERROR],
+    ['null', null, PASSWORD_LENGTH_ERROR],
+    ['8 spaces (not trimmed, same as the server)', ' '.repeat(8), null],
+  ])('passwordLengthError: %s', (_label, pw, expected) => {
+    expect(passwordLengthError(pw)).toBe(expected);
+  });
+
+  it('refuses a 73-byte accented password (37 letters) without calling Supabase', async () => {
+    expect(await setNewPassword(`${'é'.repeat(36)}a`)).toEqual({ ok: false, error: PASSWORD_LENGTH_ERROR });
+    expect(updateUser).not.toHaveBeenCalled();
+  });
+
+  it('breached wins when Supabase gives both reasons', async () => {
+    updateUser.mockResolvedValue(weakPassword(['length', 'pwned']));
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: PASSWORD_BREACHED_ERROR });
+  });
+
+  it('weak_password with no reasons list falls back to the length message, not the raw text', async () => {
+    updateUser.mockResolvedValue(weakPassword(undefined));
+    const result = await setNewPassword('a'.repeat(8));
+    expect(result).toEqual({ ok: false, error: PASSWORD_LENGTH_ERROR });
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it('same_password (re-typing the current password) shows the same-password message and is not reported (AC8)', async () => {
+    const err = { name: 'AuthApiError', message: 'New password should be different from the old password.', status: 422, code: 'same_password' };
+    updateUser.mockResolvedValue({ data: { user: null }, error: err });
+    const result = await setNewPassword('a'.repeat(8));
+    expect(result).toEqual({ ok: false, error: SAME_PASSWORD_ERROR });
+    expect(SAME_PASSWORD_ERROR).toBe('Your new password must be different from your current one.');
+    expect(JSON.stringify(result)).not.toContain('different from the old password');
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it('a missing reset session (AuthSessionMissingError, as auth-js returns it) shows the expired-link message and is not reported (AC8)', async () => {
+    const err = Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError', status: 400, __isAuthError: true });
+    updateUser.mockResolvedValue({ data: { user: null }, error: err });
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: RESET_LINK_EXPIRED_ERROR });
+    expect(RESET_LINK_EXPIRED_ERROR).toBe('This reset link has expired. Please request a new one from the sign-in page.');
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it('a thrown AuthSessionMissingError also shows the expired-link message and is not reported', async () => {
+    updateUser.mockRejectedValue(Object.assign(new Error('Auth session missing!'), { name: 'AuthSessionMissingError' }));
+    expect(await setNewPassword('a'.repeat(8))).toEqual({ ok: false, error: RESET_LINK_EXPIRED_ERROR });
+    expect(reportClientError).not.toHaveBeenCalled();
+  });
+
+  it.each(['session_not_found', 'session_expired', 'bad_jwt', 'refresh_token_not_found'])(
+    'server code %s (dead session) shows the expired-link message and is not reported',
+    async (code) => {
+      const err = { name: 'AuthApiError', message: 'Supabase raw text', status: 403, code };
+      updateUser.mockResolvedValue({ data: { user: null }, error: err });
+      const result = await setNewPassword('a'.repeat(8));
+      expect(result).toEqual({ ok: false, error: RESET_LINK_EXPIRED_ERROR });
+      expect(JSON.stringify(result)).not.toContain('Supabase raw text');
+      expect(reportClientError).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('SetPasswordForm uses setNewPassword (spec 0090 FR5)', () => {
+  const form = readFileSync(fileURLToPath(new URL('../components/SetPasswordForm.jsx', import.meta.url)), 'utf8');
+  it('saves through setNewPassword and never calls updateUser or shows error.message itself', () => {
+    expect(form).toContain('setNewPassword(password)');
+    expect(form).not.toContain('updateUser');
+    expect(form).not.toContain('error.message');
+  });
+});
+
 describe('app/server parity: password messages (spec 0086)', () => {
   const policy = readFileSync(
     fileURLToPath(new URL('../../supabase/functions/_shared/passwordPolicy.ts', import.meta.url)),
@@ -308,5 +465,9 @@ describe('app/server parity: password messages (spec 0086)', () => {
       `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters`,
     );
     expect(policy).toContain('`Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters`');
+  });
+  it('counts the upper bound in UTF-8 bytes on both sides, like Supabase Auth', () => {
+    expect(policy).toContain('new TextEncoder().encode(password).length > MAX_PASSWORD_LENGTH');
+    expect(policy).toContain('password.length < MIN_PASSWORD_LENGTH');
   });
 });

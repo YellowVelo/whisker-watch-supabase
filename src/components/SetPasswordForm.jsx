@@ -1,15 +1,14 @@
 import { useState } from 'react';
-import { supabase } from '@/api/supabaseClient';
 import { Button } from '@/components/ui/button';
 import PasswordFields from '@/components/PasswordFields';
+import { setNewPassword } from '@/lib/accountSetup';
 import { Loader2 } from 'lucide-react';
 
-// Shared by ResetPassword.jsx and AcceptInvite.jsx — both need the same
-// "enter a new password twice, call supabase.auth.updateUser" form under
-// an already-established Supabase session, just with different framing
-// copy and a different post-success destination. Kept as one component
-// so a future validation rule or copy fix only has to be made in one
-// place instead of drifting between two near-identical forms.
+// The reset page's "enter a new password twice" form (ResetPassword.jsx),
+// used under the recovery session the reset link signs in. The length
+// check, the call to Supabase and the error wording all live in
+// accountSetup.js's setNewPassword() (spec 0090 FR5), so this form only
+// checks the two boxes match and shows the result.
 export default function SetPasswordForm({ onSuccess, submitLabel = 'Set Password', disabled = false }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -21,9 +20,9 @@ export default function SetPasswordForm({ onSuccess, submitLabel = 'Set Password
     if (password !== confirm) { setError('Passwords do not match'); return; }
     setSaving(true);
     setError('');
-    const { error } = await supabase.auth.updateUser({ password });
-    if (error) {
-      setError(error.message || 'Could not set password');
+    const result = await setNewPassword(password);
+    if ('error' in result) {
+      setError(result.error);
       setSaving(false);
       return;
     }

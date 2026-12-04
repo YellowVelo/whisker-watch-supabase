@@ -1,3 +1,4 @@
+import { isAuthSessionMissingError } from '@supabase/supabase-js';
 import { supabase } from '@/api/supabaseClient';
 import { functionErrorMessage, reportClientError } from '@/lib/errorMonitoring';
 
@@ -28,6 +29,32 @@ export const PASSWORD_LENGTH_ERROR = 'Password must be between 8 and 72 characte
 export const PASSWORD_BREACHED_ERROR =
   'This password has appeared in a data breach. Please choose a different password.';
 const EXPECTED_ERRORS = [PASSWORD_LENGTH_ERROR, PASSWORD_BREACHED_ERROR];
+
+// The reset page's own two messages (spec 0090 AC8). Also the person's
+// situation, not a bug, so neither is reported to Sentry.
+export const SAME_PASSWORD_ERROR = 'Your new password must be different from your current one.';
+export const RESET_LINK_EXPIRED_ERROR =
+  'This reset link has expired. Please request a new one from the sign-in page.';
+
+/**
+ * The same length rule as the server's passwordLengthError(): at least 8
+ * characters and at most 72 UTF-8 bytes, because Supabase Auth counts
+ * bytes (an accented letter takes 2, an emoji up to 4). Returns
+ * PASSWORD_LENGTH_ERROR when the password breaks it, otherwise null.
+ *
+ * @param {unknown} password
+ * @returns {string | null}
+ */
+export function passwordLengthError(password) {
+  if (
+    typeof password !== 'string' ||
+    password.length < MIN_PASSWORD_LENGTH ||
+    new TextEncoder().encode(password).length > MAX_PASSWORD_LENGTH
+  ) {
+    return PASSWORD_LENGTH_ERROR;
+  }
+  return null;
+}
 
 const FUNCTION_NAME = 'finish-account-setup';
 const FEATURE = 'account_setup';
@@ -214,4 +241,54 @@ export function setupScreenFor(status) {
 export function inviteDestination({ isSitterInvite, petId }) {
   if (isSitterInvite) return '/pet-sitter';
   return petId ? `/pets?highlight=${encodeURIComponent(petId)}` : '/';
+}
+
+const RESET_FEATURE = 'password_reset';
+
+// Supabase Auth error codes meaning the reset session is gone or no longer
+// valid (all listed in auth-js's ErrorCode type). auth-js itself turns
+// session_not_found into AuthSessionMissingError, which has no code.
+const DEAD_SESSION_CODES = ['session_not_found', 'session_expired', 'bad_jwt', 'refresh_token_not_found'];
+
+/** @param {any} error */
+function isDeadResetSession(error) {
+  return (
+    isAuthSessionMissingError(error) ||
+    error?.name === 'AuthSessionMissingError' ||
+    DEAD_SESSION_CODES.includes(error?.code)
+  );
+}
+
+/**
+ * Saves a new password for the signed-in session (the reset page,
+ * spec 0090 FR5). Checks the length first, so a too-short or too-long
+ * password never reaches Supabase. Supabase's own refusals are turned
+ * into the app's approved wording (length, breached, same password, expired
+ * reset link); anything else shows GENERIC_ERROR and is reported to
+ * Sentry. Never throws.
+ *
+ * @param {string} password
+ * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+ */
+export async function setNewPassword(password) {
+  const lengthError = passwordLengthError(password);
+  if (lengthError) return { ok: false, error: lengthError };
+  try {
+    const { error } = await supabase.auth.updateUser({ password });
+    if (!error) return { ok: true };
+    if (error.code === 'weak_password') {
+      // AuthWeakPasswordError's reasons, e.g. ['pwned'] or ['length'].
+      const { reasons } = /** @type {{ reasons?: unknown }} */ (error);
+      const breached = Array.isArray(reasons) && reasons.includes('pwned');
+      return { ok: false, error: breached ? PASSWORD_BREACHED_ERROR : PASSWORD_LENGTH_ERROR };
+    }
+    if (error.code === 'same_password') return { ok: false, error: SAME_PASSWORD_ERROR };
+    if (isDeadResetSession(error)) return { ok: false, error: RESET_LINK_EXPIRED_ERROR };
+    reportClientError(error, { feature: RESET_FEATURE, note: 'Setting a new password failed' });
+    return { ok: false, error: GENERIC_ERROR };
+  } catch (err) {
+    if (isDeadResetSession(err)) return { ok: false, error: RESET_LINK_EXPIRED_ERROR };
+    reportClientError(err, { feature: RESET_FEATURE, note: 'Setting a new password failed' });
+    return { ok: false, error: GENERIC_ERROR };
+  }
 }
