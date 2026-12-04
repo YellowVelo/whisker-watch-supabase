@@ -15,6 +15,7 @@ import {
   diffSnapshots,
   exitCodeFor,
   extractRows,
+  failureTail,
   normalizeAcl,
   normalizeRows,
   parseArgs,
@@ -454,6 +455,21 @@ describe('CLI fetcher (FR5: never touches the repo link)', () => {
       done(new Error('Command failed'), 'Connecting...\nError: password authentication failed\n', '');
     await expect(runSupabase(['db', 'query'], { spawn })).rejects.toThrow(
       'supabase db query failed: Connecting... | Error: password authentication failed',
+    );
+  });
+
+  // 2026-12-03 incident: the CLI echoed a whole connection string, password
+  // included, into a CI log.
+  it('runSupabase and failureTail never pass on a database address from the CLI', async () => {
+    const leak = 'failed to parse connection string: postgresql://postgres.abc:SECRETPW@host:5432/postgres';
+    const spawn = (_args, _opts, done) => done(new Error('Command failed'), '', `Connecting...\n${leak}\n`);
+    const err = await runSupabase(['db', 'advisors'], { spawn }).catch((e) => e);
+    expect(err.message).toBe(
+      'supabase db advisors failed: Connecting... | failed to parse connection string: postgresql://[hidden]',
+    );
+    expect(err.message).not.toContain('SECRETPW');
+    expect(failureTail(new Error(`Command failed: x --db-url postgres://u:SECRETPW@h/db`), '', '')).not.toContain(
+      'SECRETPW',
     );
   });
 

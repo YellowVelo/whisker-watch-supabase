@@ -43,6 +43,27 @@ export const ACCEPTED_PATH = path.resolve(HERE, '..', '..', 'supabase', 'securit
 
 const LEVELS = new Set(['ERROR', 'WARN', 'INFO']);
 
+// Hide database addresses before anything is printed. The Supabase CLI
+// echoes the whole connection string (password included) on some failures,
+// and GitHub only masks exact matches of a secret (a CI log leaked dev's
+// password this way, 2026-12-03). Each non-empty `secrets` value is replaced
+// literally first, then any postgres:// or postgresql:// address.
+export const HIDDEN_DB_URL = 'postgresql://[hidden]';
+export function redactConnectionStrings(text, secrets = []) {
+  let out = String(text ?? '');
+  for (const secret of secrets) {
+    const value = String(secret ?? '');
+    if (value.trim() === '') continue;
+    for (const v of new Set([value, value.trim()])) out = out.split(v).join('[hidden]');
+  }
+  return out.replace(/postgres(?:ql)?:\/\/\S*/gi, HIDDEN_DB_URL);
+}
+
+// Values from the environment that must never be printed.
+function envSecrets() {
+  return [process.env.DEV_SUPABASE_DB_URL, process.env.SUPABASE_DB_URL];
+}
+
 // Parse the scanner's JSON output. Returns { lints } or { error }.
 export function parseAdvisorOutput(text) {
   if (typeof text !== 'string' || text.trim() === '') {
@@ -230,12 +251,14 @@ if (invokedDirectly) {
     const cliStderr = opts.cliStderrPath ? fs.readFileSync(opts.cliStderrPath, 'utf8') : null;
     return runCheck({ advisorText, acceptedText, dbUrlMode: opts.dbUrlMode, cliStderr });
   })().then(
+    // The scanner's stderr is read but never printed; the redaction is a
+    // backstop in case a message ever carries an address.
     ({ code, report }) => {
-      console.log(report);
+      console.log(redactConnectionStrings(report, envSecrets()));
       process.exitCode = code;
     },
     (err) => {
-      console.log(`check-advisors: FAIL ${err?.message ?? err}`);
+      console.log(redactConnectionStrings(`check-advisors: FAIL ${err?.message ?? err}`, envSecrets()));
       process.exitCode = 1;
     },
   );

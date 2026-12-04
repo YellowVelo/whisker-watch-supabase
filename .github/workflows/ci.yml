@@ -172,13 +172,42 @@ jobs:
       # count only that exact shape as clean. Empty output with any other
       # stderr still fails. The URL is passed only through the environment,
       # never printed.
+      #
+      # Never print the CLI's stderr raw: on a bad address it echoes the whole
+      # connection string, password included, and GitHub only masks exact
+      # matches of the secret (a CI log leaked dev's password this way,
+      # 2026-12-03). The address, its trimmed form and its password are
+      # masked up front, and stderr is passed through redact_db_url (literal
+      # secret values, then any postgres:// or postgresql:// address) before
+      # it reaches the log. Tested in scripts/security-scan/ciScanStep.test.js.
       - name: Security scanner (spec 0091)
         env:
           DEV_SUPABASE_DB_URL: ${{ secrets.DEV_SUPABASE_DB_URL }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${DEV_SUPABASE_DB_URL:-}" ]; then
+          db_url_raw="${DEV_SUPABASE_DB_URL:-}"
+          db_url_trimmed="$(printf '%s' "$db_url_raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          db_pw=""
+          case "$db_url_trimmed" in
+            *://*:*@*)
+              db_pw="${db_url_trimmed#*://}"
+              db_pw="${db_pw%@*}"
+              db_pw="${db_pw#*:}"
+              ;;
+          esac
+          for secret_value in "$db_url_raw" "$db_url_trimmed" "$db_pw"; do
+            if [ -n "$secret_value" ]; then echo "::add-mask::$secret_value"; fi
+          done
+          redact_db_url() {
+            local text secret_value
+            text="$(cat)"
+            for secret_value in "$db_url_raw" "$db_url_trimmed" "$db_pw"; do
+              if [ -n "$secret_value" ]; then text="${text//"$secret_value"/[hidden]}"; fi
+            done
+            printf '%s\n' "$text" | sed -E 's#[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?://[^[:space:]]*#postgresql://[hidden]#g'
+          }
+          if [ -z "$db_url_trimmed" ]; then
             echo "::error::The DEV_SUPABASE_DB_URL secret is not set, so the security scanner can't run. Add it in GitHub -> Settings -> Secrets and variables -> Actions."
             exit 1
           fi
@@ -187,7 +216,7 @@ jobs:
           scan_status=0
           npx --yes supabase@2.109.1 db advisors --db-url "$DEV_SUPABASE_DB_URL" --type security --level info -o json \
             >"$scan_out" 2>"$scan_err" || scan_status=$?
-          cat "$scan_err" >&2
+          if [ -s "$scan_err" ]; then redact_db_url <"$scan_err" >&2; fi
           if [ "$scan_status" -ne 0 ]; then
             echo "::error::The security scanner exited with code $scan_status, so the scan failed."
             exit 1

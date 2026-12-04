@@ -13,6 +13,7 @@ import {
   parseAccepted,
   parseAdvisorOutput,
   parseArgs,
+  redactConnectionStrings,
   runCheck,
   validateAccepted,
 } from './check-advisors.mjs';
@@ -213,5 +214,36 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['--accepted'])).toThrow();
     expect(() => parseArgs(['--cli-stderr'])).toThrow();
     expect(() => parseArgs(['a', 'b'])).toThrow();
+  });
+});
+
+// 2026-12-03 incident: the CLI printed the dev database address, password
+// included, into a public CI log. Nothing printed may carry an address.
+describe('redactConnectionStrings', () => {
+  const LEAK = 'failed to parse connection string: postgresql://postgres.abc:SECRETPW@host:5432/postgres';
+
+  it('hides any postgres:// or postgresql:// address, whatever its case', () => {
+    const out = redactConnectionStrings(LEAK);
+    expect(out).toBe('failed to parse connection string: postgresql://[hidden]');
+    expect(out).not.toContain('SECRETPW');
+    expect(redactConnectionStrings('a postgres://u:p@h/db b')).toBe('a postgresql://[hidden] b');
+    expect(redactConnectionStrings('POSTGRESQL://u:SECRETPW@h')).not.toContain('SECRETPW');
+    expect(redactConnectionStrings('one postgresql://a:x@h\ntwo postgres://b:y@h')).toBe(
+      'one postgresql://[hidden]\ntwo postgresql://[hidden]',
+    );
+  });
+
+  it('hides the literal secret values, trimmed or not, even outside an address', () => {
+    const secret = '  postgresql://postgres.abc:SECRETPW@host:5432/postgres\n';
+    expect(redactConnectionStrings('pw SECRETPW here', ['SECRETPW'])).toBe('pw [hidden] here');
+    expect(redactConnectionStrings(`bad: ${secret.trim()} end`, [secret])).toBe('bad: [hidden] end');
+    expect(redactConnectionStrings('nothing to hide', [undefined, '', '   '])).toBe('nothing to hide');
+  });
+
+  it('leaves ordinary text alone and copes with non-strings', () => {
+    expect(redactConnectionStrings('Security scanner: PASS (3 accepted warnings, 0 info)')).toBe(
+      'Security scanner: PASS (3 accepted warnings, 0 info)',
+    );
+    expect(redactConnectionStrings(undefined)).toBe('');
   });
 });

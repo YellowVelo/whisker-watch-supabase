@@ -45,6 +45,7 @@ import {
   cliAdvisorText,
   parseAccepted,
   parseAdvisorOutput,
+  redactConnectionStrings,
 } from '../security-scan/check-advisors.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -485,9 +486,17 @@ function quoteForShell(arg) {
 
 const FAILURE_TAIL_LINES = 10;
 
-/** Last few non-empty lines of the CLI's stderr, or stdout if stderr is empty. */
+/**
+ * Last few non-empty lines of the CLI's stderr, or stdout if stderr is empty,
+ * with any database address hidden (the CLI can echo a whole connection
+ * string, password included; spec 0091 incident 2026-12-03).
+ */
 export function failureTail(err, stdout, stderr) {
   const source = [stderr, stdout, err?.message].map((s) => String(s ?? '').trim()).find((s) => s !== '') ?? '';
+  return redactConnectionStrings(tailLines(source));
+}
+
+function tailLines(source) {
   return source.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-FAILURE_TAIL_LINES).join(' | ');
 }
 
@@ -633,11 +642,11 @@ const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(pat
 if (invokedDirectly) {
   run({ argv: process.argv.slice(2) }).then(
     ({ code, report }) => {
-      console.log(report);
+      console.log(redactConnectionStrings(report));
       process.exitCode = code;
     },
     (err) => {
-      console.log(`env-diff: unexpected failure: ${err?.message ?? err}`);
+      console.log(redactConnectionStrings(`env-diff: unexpected failure: ${err?.message ?? err}`));
       process.exitCode = 2;
     },
   );
