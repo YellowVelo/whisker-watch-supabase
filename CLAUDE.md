@@ -3,7 +3,7 @@
 This file is read automatically at the start of every Claude Code session in this repo. Keep it short — it's an index, not a copy of the docs themselves.
 
 ## Start here
-Read `/docs/foundation/Product Context.md` first, every session, before doing anything else.
+Read `/docs/foundation/0001 Product Context_V2.md` first, every session, before doing anything else.
 
 ## Current data model — read before touching scoring/check-in logic
 `/docs/features/0012_DailyCheckIn_Vibe_Trends_Specification_v5.md` is the canonical source for all Vibe/scoring/check-in logic. This model is stable and settled — the prior iterations (Wellness Score V1, Health Score V2, an equal-weight multi-select version) are retired history, not an ongoing concern. If any other file, doc, or piece of code appears to reference a 0–100 score, a 0–10 Health Score, or Stable/Declining/Monitor labels, treat it as outdated and check this spec first.

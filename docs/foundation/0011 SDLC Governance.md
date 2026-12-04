@@ -47,9 +47,18 @@ A task is PROTECTED if it touches any of these. They are where the PA-01 to PA-0
 PROTECTED work always gets:
 - The strict review sections of `code-reviewer` (all of them, none skipped).
 - **Lynn's OK before merge, even on PASS.** The orchestrator gives her a plain-English access summary ("after this, sitters can see X but not Y"), not code.
-- A test in `supabase/tests/` that proves a stranger, a logged-out user, and the wrong role are refused — not just that the right person is allowed.
+- A test in `supabase/tests/` that proves a stranger, a logged-out user, and the wrong role are refused — not just that the right person is allowed. Since spec 0091 this applies to NORMAL work too; see "Standing security rules" below.
 - For new tables: an RLS policy for each of SELECT, INSERT, UPDATE and DELETE (or a written reason one is deliberately absent).
 - For migrations: an **undo plan** written in the spec or PR (Supabase migrations only run forward, so "rollback" here means the follow-up migration that would reverse it), plus a safe order against the frontend deploy (see migration `0055`'s deploy-marker pattern).
+
+## Standing security rules
+
+These apply to every task, NORMAL or PROTECTED (spec 0091, PA-22). Specs don't need to repeat them; the reviewer checks them on every task.
+
+1. **Refusal tests for every access change.** Every new or changed access rule, database function or Edge Function ships with a test proving a logged-out visitor, a signed-in stranger and the wrong role are refused, not only that the right person is allowed.
+2. **Test against a realistic household.** New security tests use `buildRealisticHousehold()` and `cleanupHousehold()` from `supabase/functions/_shared/testHelpers.ts`. The household has a primary owner, two co-owners, a sitter on an open sit, a stranger, real records, a photo file and a document file. Existing tests don't have to switch. A refusal must be checked as a real refusal (the specific error, empty result or status the rule produces), never "any error", since a test that passes on any error also passes when the code is simply broken.
+3. **Supabase's security scanner must pass.** CI runs it on every PR against dev, and env-diff rule R6 runs it on all three projects after each migration push. An error always fails. A warning fails unless it's on `supabase/security-advisor-accepted.json` with a written reason. Info notes are shown but never fail.
+4. **Adding to the accepted list is PROTECTED.** Any new entry in `supabase/security-advisor-accepted.json` makes the task PROTECTED and needs Lynn's OK before merge.
 
 ## Merging (risk-tiered)
 
