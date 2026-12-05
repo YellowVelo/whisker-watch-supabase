@@ -218,24 +218,39 @@ jobs:
               exit 1
               ;;
           esac
-          db_pw=""
-          case "$db_url_trimmed" in
-            *://*:*@*)
-              db_pw="${db_url_trimmed#*://}"
-              db_pw="${db_pw%@*}"
-              db_pw="${db_pw#*:}"
-              ;;
-          esac
-          # A URL-encoded password (e.g. %40 for @) can show up decoded.
-          db_pw_decoded=""
-          if [ -n "$db_pw" ]; then
-            db_pw_decoded="$(DB_PW="$db_pw" node -e 'try { process.stdout.write(decodeURIComponent(process.env.DB_PW)); } catch {}' || true)"
+          # The secret holds the RAW password (symbols allowed); the CLI needs
+          # it percent-encoded. dbUrl.mjs splits the address and rebuilds it
+          # with the password encoded (value passed by environment, never as
+          # an argument). Output: NUL-separated rebuilt address, raw, encoded
+          # and decoded password, into a temp file; nothing is printed.
+          db_parts="$(mktemp)"
+          parts_status=0
+          DB_URL="$db_url_trimmed" node scripts/security-scan/dbUrl.mjs >"$db_parts" || parts_status=$?
+          if [ "$parts_status" -ne 0 ]; then
+            rm -f "$db_parts"
+            echo "::error::The DEV_SUPABASE_DB_URL secret doesn't look like postgresql://USER:PASSWORD@HOST:PORT/DATABASE (with the raw password), so the security scanner can't use it. Re-enter it in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          db_url_encoded="" db_pw="" db_pw_encoded="" db_pw_decoded=""
+          {
+            IFS= read -r -d '' db_url_encoded || true
+            IFS= read -r -d '' db_pw || true
+            IFS= read -r -d '' db_pw_encoded || true
+            IFS= read -r -d '' db_pw_decoded || true
+          } <"$db_parts"
+          rm -f "$db_parts"
+          if [ -z "$db_url_encoded" ] || [ -z "$db_pw" ]; then
+            echo "::error::The security scanner couldn't prepare the DEV_SUPABASE_DB_URL address, so the scan can't run."
+            exit 1
           fi
           # Longest first, so the whole address is hidden before its password.
-          secret_values=("$db_url_raw" "${secret_values[@]}")
+          secret_values=("$db_url_raw" "$db_url_encoded" "${secret_values[@]}")
           mask_value "$db_url_trimmed"
+          mask_value "$db_url_encoded"
+          # Encoded before raw: a raw password can sit inside its encoded form.
+          if [ "$db_pw_encoded" != "$db_pw" ]; then mask_value "$db_pw_encoded"; fi
           mask_value "$db_pw"
-          if [ "$db_pw_decoded" != "$db_pw" ]; then mask_value "$db_pw_decoded"; fi
+          if [ -n "$db_pw_decoded" ]; then mask_value "$db_pw_decoded"; fi
           redact_db_url() {
             local text secret_value
             text="$(cat)"
@@ -247,7 +262,7 @@ jobs:
           scan_out="$(mktemp)"
           scan_err="$(mktemp)"
           scan_status=0
-          npx --yes supabase@2.109.1 db advisors --db-url "$db_url_trimmed" --type security --level info -o json \
+          npx --yes supabase@2.109.1 db advisors --db-url "$db_url_encoded" --type security --level info -o json \
             >"$scan_out" 2>"$scan_err" || scan_status=$?
           if [ -s "$scan_err" ]; then redact_db_url <"$scan_err" >&2; fi
           if [ "$scan_status" -ne 0 ]; then
