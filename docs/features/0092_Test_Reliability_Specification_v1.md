@@ -1,6 +1,6 @@
 # 0092_Test_Reliability_Specification_v1
 
-**Status:** Draft, waiting for Lynn's review
+**Status:** Approved by Lynn 2026-12-04, as written.
 **Date:** 2026-12-04
 **Punch list:** PA-46, PA-48, PA-49, PA-56, PA-64, PA-75, PA-88 (bundle B07, "Test reliability"). PA-79 was already done.
 **Branch:** `claude/spec-0092-b07-test-reliability`
@@ -10,7 +10,7 @@
 
 ## Lynn — what I need from you
 
-1. **Review and approve this spec.** Blocks the build.
+1. ~~Review and approve this spec.~~ Approved 2026-12-04.
 2. Nothing else until the end. After it merges, I'll track the e2e results until there are **10 passing runs in a row** (your choice), then ask you one yes/no question: make e2e required? (PA-49). If yes, that's a GitHub setting I'll walk you through, one step at a time.
 
 ## Before You Approve This
