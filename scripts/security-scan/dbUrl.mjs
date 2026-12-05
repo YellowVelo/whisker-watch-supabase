@@ -20,13 +20,21 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCHEME = /^postgres(?:ql)?$/i;
+// What may follow the password's "@": exactly HOST:PORT/DATABASE, the plain
+// session-pooler address, with no query string or fragment. Because the
+// password may contain any symbol, the split is at the last "@"; an "@" in
+// a query string (e.g. "...?x=a@b") would be taken as part of the password.
+// Requiring this strict shape refuses such a value instead of guessing.
+const HOST_PART = /^[A-Za-z0-9.-]+:\d{1,5}\/[A-Za-z0-9_.-]+$/;
 
-// Split `scheme://user:password@host...` and encode the password.
+// Split `scheme://user:password@HOST:PORT/DATABASE` and encode the password.
 // scheme: up to "://". userinfo: after "://", up to the LAST "@".
 // user: userinfo up to the FIRST ":". password: the rest (may contain
-// ":" "@" "/" "#" "?" "%" ...). host part: after the last "@".
+// ":" "@" "/" "#" "?" "%" ...). host part: after the last "@", and must be
+// exactly HOST:PORT/DATABASE (no query string; see HOST_PART).
 // Returns null when the value doesn't have that shape (no "://", no "@",
-// empty user, no or empty password, empty host part, a line break).
+// empty user, no or empty password, a host part that isn't
+// HOST:PORT/DATABASE, a line break).
 export function encodeDbUrlPassword(value) {
   if (typeof value !== 'string' || /[\r\n]/.test(value)) return null;
   const sep = value.indexOf('://');
@@ -38,7 +46,7 @@ export function encodeDbUrlPassword(value) {
   if (at === -1) return null;
   const userinfo = afterScheme.slice(0, at);
   const hostPart = afterScheme.slice(at + 1);
-  if (hostPart === '') return null;
+  if (!HOST_PART.test(hostPart)) return null;
   const colon = userinfo.indexOf(':');
   if (colon <= 0) return null;
   const user = userinfo.slice(0, colon);

@@ -177,7 +177,7 @@ jobs:
       # connection string, password included, and GitHub only masks exact
       # matches of the secret (a CI log leaked dev's password this way,
       # 2026-12-03). The address, its trimmed form and its password (and the
-      # password URL-decoded, if different) are masked up front, one line at
+      # password URL-decoded, if different and 6+ characters) are masked up front, one line at
       # a time so a stray newline in the secret can't print the rest of it.
       # A secret with a line break inside it (not just around it) is refused
       # before the scan runs. stderr is passed through redact_db_url (literal
@@ -194,11 +194,20 @@ jobs:
           # Mask a value one line at a time (CR or LF both split). A
           # multi-line value is never echoed whole: ::add-mask:: would mask
           # only its first line and print the rest as a plain log line.
+          # GitHub's runner un-escapes workflow-command data (%25 -> %,
+          # %0D -> CR, %0A -> LF) before saving a mask, so the line is
+          # escaped the way the actions toolkit's escapeData does ("%"
+          # first, then CR and LF) or a value with "%" in it would be saved
+          # as the wrong mask. secret_values keeps the unescaped line for
+          # literal redaction.
           mask_value() {
-            local line
+            local line escaped
             while IFS= read -r line || [ -n "$line" ]; do
               if [ -n "${line//[[:space:]]/}" ]; then
-                echo "::add-mask::$line"
+                escaped="${line//"%"/%25}"
+                escaped="${escaped//$'\r'/%0D}"
+                escaped="${escaped//$'\n'/%0A}"
+                echo "::add-mask::$escaped"
                 secret_values+=("$line")
               fi
             done < <(printf '%s\n' "$1" | tr '\r' '\n')
@@ -223,6 +232,10 @@ jobs:
           # with the password encoded (value passed by environment, never as
           # an argument). Output: NUL-separated rebuilt address, raw, encoded
           # and decoded password, into a temp file; nothing is printed.
+          # Temp files (URL fields, CLI output) are removed on any exit,
+          # including an interrupted step.
+          db_parts="" scan_out="" scan_err=""
+          trap 'rm -f "$db_parts" "$scan_out" "$scan_err"' EXIT
           db_parts="$(mktemp)"
           parts_status=0
           DB_URL="$db_url_trimmed" node scripts/security-scan/dbUrl.mjs >"$db_parts" || parts_status=$?
@@ -250,7 +263,12 @@ jobs:
           # Encoded before raw: a raw password can sit inside its encoded form.
           if [ "$db_pw_encoded" != "$db_pw" ]; then mask_value "$db_pw_encoded"; fi
           mask_value "$db_pw"
-          if [ -n "$db_pw_decoded" ]; then mask_value "$db_pw_decoded"; fi
+          # The decoded password only when it differs from the raw one and is
+          # at least 6 characters: a short one (e.g. "%41" decodes to "A")
+          # would garble the log by hiding every match of a common string.
+          if [ -n "$db_pw_decoded" ] && [ "$db_pw_decoded" != "$db_pw" ] && [ "${#db_pw_decoded}" -ge 6 ]; then
+            mask_value "$db_pw_decoded"
+          fi
           redact_db_url() {
             local text secret_value
             text="$(cat)"

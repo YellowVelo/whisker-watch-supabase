@@ -47,12 +47,30 @@ function runStep({ dbUrl = DB_URL, fakeStderr = '', fakeExit = 0, fake = FAILING
   });
 }
 
+// The set of values GitHub would actually register as masks: every
+// `::add-mask::` line's data, un-escaped the way the runner does it
+// (%0D -> CR and %0A -> LF first, then %25 -> %).
+function masks(run) {
+  return new Set(
+    run.stdout
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith('::add-mask::'))
+      .map((l) =>
+        l
+          .slice('::add-mask::'.length)
+          .replaceAll('%0D', '\r')
+          .replaceAll('%0A', '\n')
+          .replaceAll('%25', '%'),
+      ),
+  );
+}
+
 describe('CI security scanner step never prints the database address', () => {
   it('the step no longer prints the CLI stderr raw', () => {
     const script = scannerScript();
     expect(script).not.toMatch(/cat "\$scan_err"/);
     expect(script).toMatch(/redact_db_url <"\$scan_err" >&2/);
-    expect(script).toMatch(/::add-mask::\$line/);
+    expect(script).toMatch(/::add-mask::\$escaped/);
     // Never echo a whole (possibly multi-line) value as a mask.
     expect(script).not.toMatch(/::add-mask::\$(secret_value|db_url|db_pw)/);
     expect(script).not.toMatch(/set -x/);
@@ -88,8 +106,8 @@ describe('CI security scanner step never prints the database address', () => {
     expect(run.status).toBe(1);
     expect(output).toContain('auth failed for password [hidden]');
     // The trimmed value and the password itself are masked as well.
-    expect(output).toContain(`::add-mask::${DB_URL}`);
-    expect(output).toContain('::add-mask::SECRETPW');
+    expect(masks(run)).toContain(DB_URL);
+    expect(masks(run)).toContain('SECRETPW');
     const shown = output.split(/\r?\n/).filter((l) => !l.startsWith('::add-mask::')).join('\n');
     expect(shown).not.toContain('SECRETPW');
   });
@@ -102,7 +120,7 @@ describe('CI security scanner step never prints the database address', () => {
     const dbUrl = `\n${DB_URL}`;
     const run = runStep({ dbUrl, fakeStderr: `failed to parse connection string: ${dbUrl}`, fakeExit: 1 });
     expect(run.status).toBe(1);
-    expect(run.stdout).toContain(`::add-mask::${DB_URL}`);
+    expect(masks(run)).toContain(DB_URL);
     expect(run.stdout).not.toMatch(/^::add-mask::$/m);
     for (const line of shownLines(run)) {
       for (const part of ADDRESS_PARTS) expect(line).not.toContain(part);
@@ -116,8 +134,8 @@ describe('CI security scanner step never prints the database address', () => {
       expect(run.stdout).toContain('has a line break inside it');
       // The scan never ran, so the stand-in CLI's echo is absent.
       expect(run.stderr).not.toContain('failed to parse connection string');
-      expect(run.stdout).toContain('::add-mask::postgresql://postgres.abc:SECRETPW@ho');
-      expect(run.stdout).toContain('::add-mask::st:5432/postgres');
+      expect(masks(run)).toContain('postgresql://postgres.abc:SECRETPW@ho');
+      expect(masks(run)).toContain('st:5432/postgres');
       for (const line of shownLines(run)) {
         for (const part of ADDRESS_PARTS) expect(line).not.toContain(part);
       }
@@ -131,8 +149,11 @@ describe('CI security scanner step never prints the database address', () => {
       fakeExit: 1,
     });
     expect(run.status).toBe(1);
-    expect(run.stdout).toContain('::add-mask::SEC%40RET%2FPW');
-    expect(run.stdout).toContain('::add-mask::SEC@RET/PW');
+    // Registered as the exact raw and decoded values, not the runner's
+    // un-escaped reading of them.
+    expect(masks(run)).toContain('SEC%40RET%2FPW');
+    expect(masks(run)).toContain('SEC@RET/PW');
+    expect(run.stdout).toContain('::add-mask::SEC%2540RET%252FPW');
     const shown = shownLines(run).join('\n');
     expect(shown).toContain('auth failed for password [hidden] and [hidden]');
     expect(shown).not.toContain('SEC@RET/PW');
@@ -207,11 +228,95 @@ describe('CI security scanner step never prints the database address', () => {
     expect(run.stdout).toContain('Security scanner: PASS');
     expect(fs.readFileSync(argsFile, 'utf8')).toBe(encodedUrl);
     // Masked (GitHub hides these lines and every later match).
-    expect(run.stdout).toContain(`::add-mask::${encodedUrl}`);
-    expect(run.stdout).toContain(`::add-mask::${encodedPw}`);
-    expect(run.stdout).toContain(`::add-mask::${rawPw}`);
+    // What GitHub registers (after its un-escaping) is the exact values.
+    const registered = masks(run);
+    for (const v of [rawUrl, encodedUrl, encodedPw, rawPw]) expect(registered).toContain(v);
     for (const line of shownLines(run)) {
       for (const part of [rawPw, encodedPw, rawUrl, encodedUrl, 'p@ss', 'p%40ss']) expect(line).not.toContain(part);
+    }
+  });
+
+  const SAMPLE_ENV = (argsFile) => ({
+    FAKE_ARGS_FILE: argsFile,
+    FAKE_SAMPLE: path.join(ROOT, 'scripts', 'security-scan', 'samples', 'dev-linked.json'),
+  });
+  const newArgsFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'scan-step-')), 'db-url.txt');
+
+  it.skipIf(!hasBash)('a raw password containing literal "%25" text: every mask GitHub registers is the exact value', () => {
+    const rawPw = 'abc%25def!';
+    const encodedPw = 'abc%2525def!';
+    const decodedPw = 'abc%def!';
+    const rawUrl = `postgresql://postgres.abc:${rawPw}@host:5432/postgres`;
+    const encodedUrl = `postgresql://postgres.abc:${encodedPw}@host:5432/postgres`;
+    const argsFile = newArgsFile();
+    const run = runStep({ dbUrl: ` ${rawUrl}\n`, fake: RECORDING_NPX, env: SAMPLE_ENV(argsFile) });
+    expect(run.status).toBe(0);
+    expect(fs.readFileSync(argsFile, 'utf8')).toBe(encodedUrl);
+    const registered = masks(run);
+    for (const v of [rawPw, encodedPw, decodedPw, rawUrl, encodedUrl]) expect(registered).toContain(v);
+    // The runner would have read an unescaped "abc%25def!" as "abc%def!"
+    // only; the escaped line keeps the raw value intact.
+    expect(run.stdout).toContain('::add-mask::abc%2525def!');
+    for (const line of shownLines(run)) {
+      for (const part of [rawPw, encodedPw, decodedPw]) expect(line).not.toContain(part);
+    }
+  });
+
+  it.skipIf(!hasBash)('a raw password containing literal "%0A" text: masked as written, not as a line break', () => {
+    const rawPw = 'abcdef%0Aghijkl';
+    const encodedPw = 'abcdef%250Aghijkl';
+    const rawUrl = `postgresql://postgres.abc:${rawPw}@host:5432/postgres`;
+    const encodedUrl = `postgresql://postgres.abc:${encodedPw}@host:5432/postgres`;
+    const argsFile = newArgsFile();
+    const run = runStep({ dbUrl: rawUrl, fake: RECORDING_NPX, env: SAMPLE_ENV(argsFile) });
+    expect(run.status).toBe(0);
+    expect(fs.readFileSync(argsFile, 'utf8')).toBe(encodedUrl);
+    const registered = masks(run);
+    for (const v of [rawPw, encodedPw, rawUrl, encodedUrl]) expect(registered).toContain(v);
+    // No registered mask contains a real line break.
+    for (const v of registered) expect(v).not.toMatch(/[\r\n]/);
+    // The decoded form has a line break in it, so it's masked one line at a time.
+    expect(registered).toContain('abcdef');
+    expect(registered).toContain('ghijkl');
+    for (const line of shownLines(run)) {
+      for (const part of [rawPw, encodedPw]) expect(line).not.toContain(part);
+    }
+  });
+
+  it.skipIf(!hasBash)('a decoded password shorter than 6 characters is not masked or redacted', () => {
+    const run = runStep({
+      dbUrl: 'postgresql://postgres.abc:xy%41@host:5432/postgres',
+      fakeStderr: 'note: xyA is a common word; xy%41 is the password',
+      fakeExit: 1,
+    });
+    expect(run.status).toBe(1);
+    expect(masks(run)).toContain('xy%41');
+    expect(masks(run)).not.toContain('xyA');
+    const shown = shownLines(run).join('\n');
+    expect(shown).toContain('note: xyA is a common word; [hidden] is the password');
+  });
+
+  it.skipIf(!hasBash)('temp files holding the address fields and CLI output are removed on success, failure and interruption', () => {
+    const fakes = {
+      success: [RECORDING_NPX, 0],
+      failure: [FAILING_NPX, 1],
+      // Records how many temp files exist mid-scan (proves they were made
+      // in TMPDIR), then kills the step's shell.
+      interrupted: ['npx() { ls -A "$TMPDIR" | wc -l >"$FAKE_ARGS_FILE"; kill -TERM $$; sleep 5; }\n', null],
+    };
+    for (const [name, [fake, expectedStatus]] of Object.entries(fakes)) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-tmp-'));
+      const argsFile = newArgsFile();
+      const run = runStep({
+        fake,
+        fakeStderr: 'boom',
+        fakeExit: 1,
+        env: { ...SAMPLE_ENV(argsFile), TMPDIR: tmp },
+      });
+      if (expectedStatus !== null) expect(run.status, name).toBe(expectedStatus);
+      else expect(run.status, name).not.toBe(0);
+      if (name === 'interrupted') expect(Number(fs.readFileSync(argsFile, 'utf8').trim()), name).toBe(2); // scan_out and scan_err (the URL-fields file is already gone)
+      expect(fs.readdirSync(tmp), name).toEqual([]);
     }
   });
 

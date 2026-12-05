@@ -70,6 +70,19 @@ describe('encodeDbUrlPassword', () => {
     expect(encodeDbUrlPassword(`postgres://u:p@ss@${HOST}`).url).toBe(`postgres://u:p%40ss@${HOST}`);
   });
 
+  it('refuses a query string, so an "@" in it is never taken as part of the password', () => {
+    // Split at the last "@" here would give password "pw@HOST/postgres?x=a"
+    // and host "b"; the strict HOST:PORT/DATABASE check refuses it instead.
+    expect(encodeDbUrlPassword(`postgresql://${USER}:pw@${HOST}?x=a@b`)).toBeNull();
+    expect(encodeDbUrlPassword(`postgresql://${USER}:pw@${HOST}?sslmode=require`)).toBeNull();
+    expect(encodeDbUrlPassword(`postgresql://${USER}:pw@${HOST}#frag`)).toBeNull();
+    expect(encodeDbUrlPassword(`postgresql://${USER}:pw@aws-1-us-west-2.pooler.supabase.com/postgres`)).toBeNull(); // no port
+    expect(encodeDbUrlPassword(`postgresql://${USER}:pw@aws-1-us-west-2.pooler.supabase.com:5432`)).toBeNull(); // no database
+    // A password that itself contains "@HOST:PORT/DB?..." text still splits at the real last "@".
+    const pw = 'a@x.y:1/z?q=1#f';
+    expect(encodeDbUrlPassword(url(pw)).password).toBe(pw);
+  });
+
   it('refuses an address with no password', () => {
     expect(encodeDbUrlPassword(`postgresql://${USER}@${HOST}`)).toBeNull();
     expect(encodeDbUrlPassword(`postgresql://${USER}:@${HOST}`)).toBeNull();
