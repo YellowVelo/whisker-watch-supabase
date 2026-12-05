@@ -10,7 +10,7 @@
 // rather than touching e2e/global-setup.js or e2e/fixtures.js, which
 // every other spec in the suite depends on.
 import { test as base, expect } from '@playwright/test';
-import { test as test1, dismissAnyOpenSheet, waitForAnimations } from './fixtures.js';
+import { test as test1, dismissAnyOpenSheet, waitForAnimations, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -216,7 +216,7 @@ test.afterAll(async () => {
   // seeded check-in/observations rows. No separate cleanup needed.
   for (const petId of [petWithCheckinId, petNoCheckinId]) {
     if (!petId) continue;
-    await supabase.functions.invoke('delete-pet', { body: { pet_id: petId } });
+    await deleteTestPet(supabase, petId);
   }
 });
 

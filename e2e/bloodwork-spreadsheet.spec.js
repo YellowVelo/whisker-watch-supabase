@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
-import { test, expect } from './fixtures.js';
+import { test, expect, deleteTestPet } from './fixtures.js';
 
 dotenv.config({ path: '.env.playwright' });
 
@@ -47,7 +47,7 @@ test.afterEach(async () => {
   const ids = createdPetIds;
   createdPetIds = [];
   for (const id of ids) {
-    await supabase.functions.invoke('delete-pet', { body: { pet_id: id } });
+    await deleteTestPet(supabase, id);
   }
   if (keptPaths.length) await supabase.storage.from('uploads').remove(keptPaths);
   keptPaths = [];

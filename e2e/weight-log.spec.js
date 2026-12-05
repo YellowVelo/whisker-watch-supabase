@@ -10,7 +10,7 @@
 // Card scoping: same selector as check-in-history.spec.js. The Pets-tab
 // card's outer wrapper is the only rounded-2xl/px-4/py-4 div without
 // bg-card, filtered down to the one holding this test's pet's heading.
-import { test, expect, dismissAnyOpenSheet } from './fixtures.js';
+import { test, expect, dismissAnyOpenSheet, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -43,7 +43,7 @@ test.afterEach(async () => {
   weightPetIds = [];
   if (ids.length === 0) return;
   const { supabase } = await signInSupabase();
-  for (const id of ids) await supabase.functions.invoke('delete-pet', { body: { pet_id: id } });
+  for (const id of ids) await deleteTestPet(supabase, id);
 });
 
 let petCounter = 0;

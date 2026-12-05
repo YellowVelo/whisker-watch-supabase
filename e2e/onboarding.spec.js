@@ -7,7 +7,7 @@
 // jumped to a step outside the pet's normal conditional path — fixed by
 // falling back to Review when the current step isn't in getVisibleSteps),
 // and Finish landing on the Completion screen and then Home.
-import { test, expect, waitForOnboardingStep } from './fixtures.js';
+import { test, expect, waitForOnboardingStep, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -25,7 +25,7 @@ test.afterEach(async () => {
 
   const { data: pets } = await supabase.from('pets').select('id').eq('name', PET_NAME);
   for (const pet of pets ?? []) {
-    await supabase.functions.invoke('delete-pet', { body: { pet_id: pet.id } });
+    await deleteTestPet(supabase, pet.id);
   }
 });
 

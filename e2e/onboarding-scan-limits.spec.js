@@ -14,7 +14,7 @@
 // One onboarding pet is created (by the wizard) and deleted in afterAll;
 // the cleanup signs in once for the file (CLAUDE.md sign-in rule).
 import path from 'path';
-import { test, expect, waitForOnboardingStep } from './fixtures.js';
+import { test, expect, waitForOnboardingStep, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -34,7 +34,7 @@ test.afterAll(async () => {
   if (signInError) return;
   const { data: pets } = await supabase.from('pets').select('id').eq('name', PET_NAME);
   for (const pet of pets ?? []) {
-    await supabase.functions.invoke('delete-pet', { body: { pet_id: pet.id } });
+    await deleteTestPet(supabase, pet.id);
   }
 });
 

@@ -17,11 +17,12 @@
 // Home always auto-launches CatchUpFlow scoped to a single pet
 // (`pets={[catchUpPet]}`, Home.jsx ~line 469) whenever ANY pet has a 2+ day
 // gap, regardless of which pet Home happens to pick first among several
-// qualifying pets — so this test doesn't need to assert *which* pet's
-// overlay opened, only that Catch-Up's shell (not the plain daily
+// qualifying pets — so the focus-trap test doesn't need to assert *which*
+// pet's overlay opened, only that Catch-Up's shell (not the plain daily
 // check-in sheet) is what auto-launched, identified by its static
-// aria-label.
-import { test, expect } from './fixtures.js';
+// aria-label. The two Exceptions tests count this pet's missed days, so
+// openCatchUpToExceptions checks the overlay is for this pet (spec 0092).
+import { test, expect, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -43,7 +44,7 @@ async function signInSupabase() {
 test.afterEach(async () => {
   if (!catchUpPetId) return;
   const { supabase } = await signInSupabase();
-  await supabase.functions.invoke('delete-pet', { body: { pet_id: catchUpPetId } });
+  await deleteTestPet(supabase, catchUpPetId);
   catchUpPetId = undefined;
 });
 
@@ -68,8 +69,26 @@ async function openCatchUpToExceptions(page, { missedDayCount = 5 } = {}) {
   await page.goto('/');
   await page.waitForLoadState('networkidle').catch(() => {});
 
-  await expect(page.getByRole('dialog', { name: 'Catch Up Check-In' })).toBeVisible({ timeout: 10000 });
-  await page.getByRole('button', { name: 'Get Started' }).click();
+  const catchUpDialog = page.getByRole('dialog', { name: 'Catch Up Check-In' });
+  await expect(catchUpDialog).toBeVisible({ timeout: 10000 });
+
+  // Spec 0092 (FR8): Home auto-opens Catch-Up for only one pet, the first
+  // with 2+ missed days, which may not be this test's pet. A leftover pet
+  // on test1@ used to surface as a confusing day-count mismatch later on;
+  // fail here instead, naming the pet it opened for.
+  const getStarted = page.getByRole('button', { name: 'Get Started' });
+  await expect(getStarted).toBeVisible();
+  const entryText = (await catchUpDialog.getByText(/^Let's get .+ caught up\.$/).textContent()) ?? '';
+  const openedFor = entryText.replace(/^Let's get /, '').replace(/ caught up\.$/, '');
+  if (openedFor !== PET_NAME) {
+    const { data: others } = await supabase.from('pets').select('name').neq('id', catchUpPetId).order('name');
+    const otherNames = (others ?? []).map((p) => p.name).filter((n) => n !== openedFor);
+    throw new Error(
+      `another pet on test1@ has missed days: ${openedFor} (Catch-Up opened for it instead of "${PET_NAME}"). `
+      + `test1@'s other pets: ${otherNames.join(', ') || 'none'}. Check in or delete the leftover pet, then re-run.`,
+    );
+  }
+  await getStarted.click();
 
   // CalendarStep: flag the missed days as exceptions by tapping each one.
   // Each missed day's button is aria-labeled by its day (e.g. "Aug 24" —
