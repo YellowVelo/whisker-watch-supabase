@@ -14,7 +14,7 @@ One task from the approved plan (or a list of reviewer findings to fix), its spe
 2. **The spec wins.** If the spec and your judgment disagree, follow the spec and flag it.
 3. **Reuse what exists.** Check `CLAUDE.md`'s named shared pieces before writing a new component, helper, upload path, AI call, error message or check-in save path.
 4. **Tests assert the acceptance criteria**, not just run the code. Extend the existing test files.
-5. **Run before handing off**: `npm run lint`, `npm run typecheck`, `npm run test`, `npm run build`. If you changed anything under `supabase/`, also run the relevant `supabase/tests/*.test.ts` file(s) (see `CLAUDE.md`'s `e2e/` bullet for the `deno test --env-file=.env.playwright` setup and the `DENO_DIR` / service-key tips) and `deno check` on any changed function. Report real output; never claim a pass you didn't see.
+5. **Run before handing off**: `npm run lint`, `npm run typecheck`, `npm run test`, `npm run build`. If you changed anything under `supabase/`, also run the relevant `supabase/tests/*.test.ts` file(s) (see `CLAUDE.md`'s `e2e/` bullet for the `deno test --env-file=.env.playwright` setup and the `DENO_DIR` / service-key tips) and `deno check --node-modules-dir=none` on any changed function. Report real output; never claim a pass you didn't see.
 6. **Commit on the current branch** with a clear message ending in the attribution lines the session gives you. Don't create other branches, don't push to `main`, don't merge, don't open PRs.
 7. **Databases:** only `wysker-watch-dev`. Before `supabase db push` there, run `supabase migration list` and stop if another session's unmerged migration is on it. Never touch staging, prod, or `wysker-watch-restore-scratch`. Never read or print secret values.
 8. **Never write user-facing copy that isn't in the spec as approved.** If the task needs new wording, stop and ask.
@@ -29,8 +29,11 @@ One task from the approved plan (or a list of reviewer findings to fix), its spe
 - Vibe/check-ins: follow spec 0012 v5. No numeric health score, no Stable/Declining/Monitor labels. New single-day save paths pass `expectedUpdatedAt`.
 - Dates for sitters and sits use the owner's `profiles.timezone`.
 
+## Any task that adds or changes an access rule, database function or Edge Function
+NORMAL or PROTECTED, it ships with tests in `supabase/tests/` proving a logged-out visitor, a signed-in stranger and the wrong role are refused (`0011` "Standing security rules"). New security tests use `buildRealisticHousehold()` / `cleanupHousehold()` from `supabase/functions/_shared/testHelpers.ts` and check the real refusal shape (the specific error, empty result or status), never "any error".
+
 ## PROTECTED tasks
-Also: an RLS policy for each of SELECT, INSERT, UPDATE and DELETE on new tables (or a written reason), tests in `supabase/tests/` proving a stranger, a logged-out user and the wrong role are refused, and an undo plan for any migration. In your summary, say exactly what changed in who can see or do what.
+Also: an RLS policy for each of SELECT, INSERT, UPDATE and DELETE on new tables (or a written reason), and an undo plan for any migration. In your summary, say exactly what changed in who can see or do what.
 
 ## Handoff
 Return a short summary only:

@@ -127,3 +127,204 @@ export async function callFunction(
   const json = await res.json().catch(() => ({}));
   return { status: res.status, json };
 }
+
+// ── Realistic test household (spec 0091, FR6) ─────────────────────────────
+//
+// One shared household for new security tests: a primary owner, two
+// co-owners, a sitter on a sit that covers today, and a stranger, each a
+// scratch user signed in exactly once (Supabase Auth limits sign-ins per
+// IP). Everything is built the legitimate way, as the owner:
+//   - the pet is created by the owner;
+//   - co-owners are invited by email and linked only by their own
+//     claim_pending_co_owner_invites() call;
+//   - the sit covers today on the owner's calendar (scratch users have no
+//     profiles.timezone, so UTC applies) and the sitter is invited by email
+//     and linked only by their own claim_pending_sitter_invites() call;
+//   - a daily check-in, a weight, a vaccination and a medication are
+//     written through the owner's own client;
+//   - two small files go into the owner's own folder in `uploads`: one is
+//     the pet photo (pets.photo_path), the other is linked in pet_documents.
+// The Secret-key admin client is used only to look up the weight
+// observation type and, in cleanupHousehold(), to remove everything.
+
+// A valid 1x1 PNG.
+const HOUSEHOLD_PNG = Uint8Array.from(
+  atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='),
+  (c) => c.charCodeAt(0),
+);
+
+export interface RealisticHousehold {
+  owner: ScratchUser;
+  coOwnerA: ScratchUser;
+  coOwnerB: ScratchUser;
+  sitter: ScratchUser;
+  stranger: ScratchUser;
+  petId: string;
+  sitId: string;
+  checkInId: string;
+  weightId: string;
+  vaccinationId: string;
+  medicationId: string;
+  documentId: string;
+  photoPath: string;
+  docPath: string;
+}
+
+type PartialHousehold = Partial<RealisticHousehold> & { users: ScratchUser[] };
+
+function utcToday(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function must<T>(label: string, result: { data: T; error: { message: string } | null }): NonNullable<T> {
+  if (result.error || result.data === null || result.data === undefined) {
+    throw new Error(`${label} failed: ${result.error?.message ?? 'no row returned'}`);
+  }
+  return result.data as NonNullable<T>;
+}
+
+export async function buildRealisticHousehold(label = 'household'): Promise<RealisticHousehold> {
+  const partial: PartialHousehold = { users: [] };
+  try {
+    // allSettled, so a failed sign-in still lets the others be deleted.
+    const settled = await Promise.allSettled(
+      ['owner', 'coowner-a', 'coowner-b', 'sitter', 'stranger'].map((role) => createScratchUser(`${label}-${role}`)),
+    );
+    partial.users = settled.flatMap((s) => (s.status === 'fulfilled' ? [s.value] : []));
+    const failed = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
+    if (failed) throw failed.reason;
+    const [owner, coOwnerA, coOwnerB, sitter, stranger] = partial.users;
+    Object.assign(partial, { owner, coOwnerA, coOwnerB, sitter, stranger });
+    const o = owner.client;
+    const today = utcToday();
+    const tag = crypto.randomUUID();
+
+    // Two files in the owner's own folder.
+    const photoPath = `${owner.userId}/household-photo-${tag}.png`;
+    const docPath = `${owner.userId}/household-doc-${tag}.png`;
+    for (const path of [photoPath, docPath]) {
+      const { error } = await o.storage.from('uploads').upload(path, HOUSEHOLD_PNG, { contentType: 'image/png' });
+      if (error) throw new Error(`upload of ${path} failed: ${error.message}`);
+    }
+    partial.photoPath = photoPath;
+    partial.docPath = docPath;
+
+    const pet = must('pet insert', await o
+      .from('pets')
+      .insert({ name: 'Scratch Household Pet', created_by: owner.userId, photo_path: photoPath })
+      .select('id')
+      .single());
+    partial.petId = pet.id;
+
+    const doc = must('document link', await o
+      .from('pet_documents')
+      .insert({ pet_id: pet.id, storage_path: docPath, kind: 'vaccination' })
+      .select('id')
+      .single());
+    partial.documentId = doc.id;
+
+    // Co-owners: invited by email only, linked only by their own claim.
+    for (const coOwner of [coOwnerA, coOwnerB]) {
+      const { error: inviteError } = await o.from('pet_co_owners').insert({
+        pet_id: pet.id, owner_id: owner.userId, created_by: owner.userId, co_owner_email: coOwner.email,
+      });
+      if (inviteError) throw new Error(`co-owner invite failed: ${inviteError.message}`);
+      const { error: claimError } = await coOwner.client.rpc('claim_pending_co_owner_invites');
+      if (claimError) throw new Error(`co-owner claim failed: ${claimError.message}`);
+    }
+
+    // A sit covering today (owner's calendar: UTC, no timezone saved).
+    const sit = must('sit insert', await o
+      .from('pet_sits')
+      .insert({ created_by: owner.userId, pet_ids: [pet.id], start_date: today, end_date: today, sitter_name: 'Scratch Household Sitter' })
+      .select('id')
+      .single());
+    partial.sitId = sit.id;
+    const { error: sitInviteError } = await o.from('pet_sitter_access').insert({
+      pet_sit_id: sit.id, owner_id: owner.userId, created_by: owner.userId, sitter_email: sitter.email,
+    });
+    if (sitInviteError) throw new Error(`sitter invite failed: ${sitInviteError.message}`);
+    const { error: sitClaimError } = await sitter.client.rpc('claim_pending_sitter_invites');
+    if (sitClaimError) throw new Error(`sitter claim failed: ${sitClaimError.message}`);
+
+    // Records, written as the owner.
+    const checkIn = must('check-in insert', await o
+      .from('daily_check_ins')
+      .insert({ pet_id: pet.id, created_by: owner.userId, check_in_date: today, status: 'great' })
+      .select('id')
+      .single());
+    partial.checkInId = checkIn.id;
+
+    const weightType = must('weight type lookup', await adminClient()
+      .from('observation_types')
+      .select('id')
+      .eq('code', 'weight')
+      .single());
+    // A standalone weight, dated the way the Log weight sheet does (noon UTC).
+    const weight = must('weight insert', await o
+      .from('observations')
+      .insert({
+        pet_id: pet.id,
+        created_by: owner.userId,
+        daily_check_in_id: null,
+        observation_type_id: weightType.id,
+        numeric_value: 12.5,
+        observed_at: `${today}T12:00:00.000Z`,
+      })
+      .select('id')
+      .single());
+    partial.weightId = weight.id;
+
+    const vaccination = must('vaccination insert', await o
+      .from('vaccinations')
+      .insert({ pet_id: pet.id, created_by: owner.userId, vaccine_name: 'Scratch Rabies' })
+      .select('id')
+      .single());
+    partial.vaccinationId = vaccination.id;
+
+    const medication = must('medication insert', await o
+      .from('medications')
+      .insert({ pet_id: pet.id, created_by: owner.userId, name: 'Scratch Household Med', active: true })
+      .select('id')
+      .single());
+    partial.medicationId = medication.id;
+
+    return partial as RealisticHousehold;
+  } catch (err) {
+    await cleanupHousehold(partial);
+    throw err;
+  }
+}
+
+// Removes the household with the Secret-key admin client, the same way the
+// other tests do: the sit, then the pet (its co-owner rows, records and
+// pet_documents rows cascade), then the owner's files, then all five users.
+// Safe on a half-built household and on null.
+export async function cleanupHousehold(
+  h: (Partial<RealisticHousehold> & { users?: ScratchUser[] }) | null,
+): Promise<void> {
+  if (!h) return;
+  const admin = adminClient();
+  // Cleanup never throws (it runs in finally blocks), but a failed delete is
+  // logged so leftover test data on dev doesn't go unnoticed.
+  const warn = (step: string, error: { message: string } | null) => {
+    if (error) console.warn(`cleanupHousehold: ${step} failed: ${error.message}`);
+  };
+  if (h.petId) {
+    warn('delete pet_sits', (await admin.from('pet_sits').delete().contains('pet_ids', [h.petId])).error);
+    warn('delete pet', (await admin.from('pets').delete().eq('id', h.petId)).error);
+  }
+  if (h.owner) {
+    const folder = h.owner.userId;
+    const { data: files, error: listError } = await admin.storage.from('uploads').list(folder, { limit: 100 });
+    warn('list owner files', listError);
+    if (files?.length) {
+      const { error } = await admin.storage.from('uploads').remove(
+        files.map((f: { name: string }) => `${folder}/${f.name}`),
+      );
+      warn('remove owner files', error);
+    }
+  }
+  const users = h.users ?? [h.owner, h.coOwnerA, h.coOwnerB, h.sitter, h.stranger];
+  for (const user of users) if (user) await deleteScratchUser(user.userId);
+}

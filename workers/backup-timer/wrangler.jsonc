@@ -1,0 +1,24 @@
+// Spec 0091 (FR1, FR10): outside timer that starts the nightly backups and the
+// hourly function check on time, because GitHub's own `schedule` runs late or not
+// at all at busy times. GitHub's schedules stay in each workflow as a fallback.
+//
+// Secret: GITHUB_DISPATCH_TOKEN (fine-grained token, this repo only, Actions:
+// read and write). Set by Lynn with:
+//   npx wrangler secret put GITHUB_DISPATCH_TOKEN --config workers/backup-timer/wrangler.jsonc
+// Never put its value in this file.
+//
+// Deploy: npx wrangler deploy --config workers/backup-timer/wrangler.jsonc
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "wysker-watch-backup-timer",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    // Times are UTC. Keep in step with CRON_WORKFLOWS in src/index.js.
+    "crons": ["0 8 * * *", "15 8 * * *", "7 * * * *"]
+  }
+}

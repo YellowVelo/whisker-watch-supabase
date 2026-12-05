@@ -9,6 +9,13 @@
 //   R3 every public table has its row lock (RLS) on
 //   R4 the uploads bucket is private
 //   R5 storage.objects has its row lock (RLS) on
+//   R6 Supabase's security scanner (spec 0091): no ERROR, and no WARN that
+//      isn't on supabase/security-advisor-accepted.json with a reason
+//      (checked by scripts/security-scan/check-advisors.mjs, linked mode,
+//      so "linked_only" entries apply). A scan that fails or returns
+//      invalid output counts as "could not read" (exit 2), never all clear.
+//      The one empty output that counts as clean is the CLI's own "nothing
+//      found" shape: exit 0, empty stdout, "No issues found" on stderr.
 //
 // Usage:
 //   node scripts/env-diff/env-diff.mjs                 # all three projects
@@ -24,13 +31,22 @@
 // Read-only. Each project is linked through its own throwaway folder
 // (--workdir <temp>), so the repo's own supabase/.temp link never changes.
 // The query result is treated as untrusted data: only its `rows` field is
-// read, and nothing in it is ever executed.
+// read, and nothing in it is ever executed. The scanner output is only
+// parsed as JSON and checked.
 
 import { exec, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  ACCEPTED_PATH as SCANNER_ACCEPTED_PATH,
+  checkAdvisors,
+  cliAdvisorText,
+  parseAccepted,
+  parseAdvisorOutput,
+  redactConnectionStrings,
+} from '../security-scan/check-advisors.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const INVENTORY_SQL_PATH = path.join(HERE, 'inventory.sql');
@@ -266,6 +282,40 @@ export function checkSafetyRules(snapshot) {
   return broken;
 }
 
+export const SCANNER_LIST_LABEL = 'supabase/security-advisor-accepted.json';
+
+/**
+ * R6: check one project's security scanner output against the accepted list.
+ * `advisors` is { text } (the scanner's stdout) or { error } (the scan
+ * couldn't run); `accepted` is parseAccepted()'s { entries, errors }.
+ * Returns { unreadable: message } when the scan failed or its output isn't a
+ * valid findings list (never treated as clean), otherwise
+ * { broken: [{ rule, item, message }], result } where result is
+ * checkAdvisors()'s buckets (linked mode, so linked_only entries apply).
+ */
+export function checkSecurityScanner(advisors, accepted) {
+  if (!advisors || typeof advisors !== 'object') {
+    return { unreadable: 'security scanner (R6) returned nothing' };
+  }
+  if (advisors.error !== undefined) {
+    return { unreadable: `security scanner (R6) could not run: ${advisors.error}` };
+  }
+  const parsed = parseAdvisorOutput(advisors.text);
+  if (parsed.error) return { unreadable: `security scanner (R6) ${parsed.error}` };
+  const result = checkAdvisors(parsed.lints, accepted.entries, { dbUrlMode: false, acceptedErrors: accepted.errors });
+  const title = (lint) => (lint.title ? ` (${lint.title})` : '');
+  const broken = [
+    ...result.acceptedErrors.map((msg) => ({ rule: 'R6', item: SCANNER_LIST_LABEL, message: msg })),
+    ...result.errors.map((lint) => ({ rule: 'R6', item: lint.cache_key, message: `scanner error${title(lint)}` })),
+    ...result.unacceptedWarnings.map((lint) => ({
+      rule: 'R6',
+      item: lint.cache_key,
+      message: `scanner warning not on the accepted list${title(lint)}`,
+    })),
+  ];
+  return { broken, result };
+}
+
 /** Latest migration version per project, and whether the histories differ. */
 export function migrationStatus(snapshots) {
   const latest = {};
@@ -279,7 +329,7 @@ export function migrationStatus(snapshots) {
   return { latest, differ };
 }
 
-export function formatReport({ projectNames, failures, migrations, shown, hidden, unused, broken, expectedErrors }) {
+export function formatReport({ projectNames, failures, migrations, shown, hidden, unused, broken, expectedErrors, scanner = {} }) {
   const lines = [];
   for (const { name, error } of failures) {
     lines.push(`COULD NOT READ ${name}: ${error}`);
@@ -316,6 +366,31 @@ export function formatReport({ projectNames, failures, migrations, shown, hidden
     if (!list.length) continue;
     lines.push(`== Broken safety rules on ${name} (${list.length}) ==`);
     for (const b of list) lines.push(`  ${b.rule} ${b.item}: ${b.message}`);
+    lines.push('');
+  }
+
+  const scanned = projectNames.filter((n) => n in scanner);
+  if (scanned.length) {
+    lines.push('== Security scanner (R6) ==');
+    for (const name of scanned) {
+      const s = scanner[name];
+      if (s.unreadable) {
+        lines.push(`  ${name}: COULD NOT READ (${s.unreadable})`);
+        continue;
+      }
+      const r = s.result;
+      lines.push(
+        r.ok
+          ? `  ${name}: PASS (${r.acceptedWarnings.length} accepted warning(s), ${r.info.length} info)`
+          : `  ${name}: FAIL (${r.errors.length} error(s), ${r.unacceptedWarnings.length} unaccepted warning(s), ` +
+              `${r.acceptedErrors.length} accepted-list problem(s); listed under broken safety rules)`,
+      );
+    }
+    for (const name of scanned) {
+      for (const e of scanner[name].result?.stale ?? []) {
+        lines.push(`Note: accepted scanner warning no longer seen on ${name}: ${e.cache_key}`);
+      }
+    }
     lines.push('');
   }
 
@@ -382,6 +457,7 @@ export function cliCalls(ref, workdir, sqlPath) {
   return [
     ['link', '--project-ref', ref, '--workdir', workdir],
     ['db', 'query', '--linked', '-o', 'json', '-f', sqlPath, '--workdir', workdir],
+    ['db', 'advisors', '--linked', '--type', 'security', '--level', 'info', '-o', 'json', '--workdir', workdir],
   ];
 }
 
@@ -410,9 +486,17 @@ function quoteForShell(arg) {
 
 const FAILURE_TAIL_LINES = 10;
 
-/** Last few non-empty lines of the CLI's stderr, or stdout if stderr is empty. */
+/**
+ * Last few non-empty lines of the CLI's stderr, or stdout if stderr is empty,
+ * with any database address hidden (the CLI can echo a whole connection
+ * string, password included; spec 0091 incident 2026-12-03).
+ */
 export function failureTail(err, stdout, stderr) {
   const source = [stderr, stdout, err?.message].map((s) => String(s ?? '').trim()).find((s) => s !== '') ?? '';
+  return redactConnectionStrings(tailLines(source));
+}
+
+function tailLines(source) {
   return source.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-FAILURE_TAIL_LINES).join(' | ');
 }
 
@@ -426,33 +510,50 @@ function defaultSpawn(args, options, done) {
 }
 
 /**
- * Run `supabase <args>`; resolves stdout, rejects with a message ending in
- * the tail of the CLI's output. `spawn(args, options, done)` is replaceable
+ * Run `supabase <args>`; resolves stdout (or { stdout, stderr } with
+ * `withStderr`), rejects with a message ending in the tail of the CLI's
+ * output when it exits non-zero. `spawn(args, options, done)` is replaceable
  * for tests.
  */
-export function runSupabase(args, { spawn = defaultSpawn } = {}) {
+export function runSupabase(args, { spawn = defaultSpawn, withStderr = false } = {}) {
   const options = { maxBuffer: 64 * 1024 * 1024, windowsHide: true };
   return new Promise((resolve, reject) => {
     spawn(args, options, (err, stdout, stderr) => {
       if (err) {
         reject(new Error(`supabase ${args.slice(0, 2).join(' ')} failed: ${failureTail(err, stdout, stderr)}`));
       } else {
-        resolve(String(stdout));
+        resolve(withStderr ? { stdout: String(stdout ?? ''), stderr: String(stderr ?? '') } : String(stdout));
       }
     });
   });
 }
 
-/** Fetch one project's inventory rows through a throwaway link folder. */
+/**
+ * Fetch one project's inventory rows and security scanner output through a
+ * throwaway link folder. Returns { inventory: rows, advisors } where
+ * advisors is { text } or, if the scan itself failed, { error } (the
+ * inventory is still compared; R6 counts as "could not read"). The scan is
+ * run with `withStderr` so cliAdvisorText() can tell the CLI's "No issues
+ * found" (exit 0, empty stdout) from a scan that printed nothing.
+ */
 export async function cliFetcher(project, { run = runSupabase, sqlPath = INVENTORY_SQL_PATH } = {}) {
   const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-diff-'));
   try {
     fs.mkdirSync(path.join(workdir, 'supabase'));
     fs.writeFileSync(path.join(workdir, 'supabase', 'config.toml'), '');
-    const [linkArgs, queryArgs] = cliCalls(project.ref, workdir, path.resolve(sqlPath));
+    const [linkArgs, queryArgs, advisorArgs] = cliCalls(project.ref, workdir, path.resolve(sqlPath));
     await run(linkArgs);
-    const stdout = await run(queryArgs);
-    return extractRows(stdout);
+    const inventory = extractRows(await run(queryArgs));
+    let advisors;
+    try {
+      const scan = await run(advisorArgs, { withStderr: true });
+      if (!scan || typeof scan !== 'object') throw new Error('security scan returned no output');
+      // run() rejects on a non-zero exit, so reaching here means exit 0.
+      advisors = cliAdvisorText({ exitCode: 0, stdout: scan.stdout, stderr: scan.stderr });
+    } catch (err) {
+      advisors = { error: err?.message ?? String(err) };
+    }
+    return { inventory, advisors };
   } finally {
     fs.rmSync(workdir, { recursive: true, force: true });
   }
@@ -463,13 +564,16 @@ export async function cliFetcher(project, { run = runSupabase, sqlPath = INVENTO
 // ---------------------------------------------------------------------------
 
 /**
- * Run the comparison. `fetcher(project)` resolves to raw rows.
+ * Run the comparison. `fetcher(project)` resolves to
+ * { inventory: rows, advisors: { text } | { error } } (a bare rows list is
+ * accepted too, but then R6 has no scan and counts as "could not read").
  * Returns { code, report }.
  */
 export async function run({
   argv = [],
   fetcher = cliFetcher,
   expectedText = null,
+  acceptedText = null,
   writeJson = (dir, name, rows) => {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(rows, null, 2));
@@ -487,17 +591,28 @@ export async function run({
   const text = expectedText ?? fs.readFileSync(EXPECTED_DIFFERENCES_PATH, 'utf8');
   const { entries, errors: expectedErrors } = parseExpectedDifferences(text);
 
+  let accepted;
+  try {
+    accepted = parseAccepted(acceptedText ?? fs.readFileSync(SCANNER_ACCEPTED_PATH, 'utf8'));
+  } catch (err) {
+    accepted = { entries: [], errors: [`could not read the accepted list (${err?.message ?? err})`] };
+  }
+
   const snapshots = {};
+  const advisorsByName = {};
   const failures = [];
   for (const project of projects) {
     try {
-      const rows = await fetcher(project);
+      const fetched = await fetcher(project);
+      const isBundle = fetched && typeof fetched === 'object' && !Array.isArray(fetched) && 'inventory' in fetched;
+      const rows = isBundle ? fetched.inventory : fetched;
       const map = normalizeRows(rows);
       if (![...map.values()].some((r) => r.kind === 'migration')) {
         throw new Error('query returned no migration history; treating the project as unreadable');
       }
       if (opts.jsonDir) writeJson(opts.jsonDir, project.name, rows);
       snapshots[project.name] = map;
+      advisorsByName[project.name] = isBundle ? fetched.advisors : undefined;
     } catch (err) {
       failures.push({ name: project.name, error: err?.message ?? String(err) });
     }
@@ -506,10 +621,20 @@ export async function run({
   const diffs = diffSnapshots(snapshots);
   const { shown, hidden, unused } = applyExpectedDifferences(diffs, entries);
   const broken = {};
-  for (const [name, map] of Object.entries(snapshots)) broken[name] = checkSafetyRules(map);
+  const scanner = {};
+  for (const [name, map] of Object.entries(snapshots)) {
+    broken[name] = checkSafetyRules(map);
+    const r6 = checkSecurityScanner(advisorsByName[name], accepted);
+    scanner[name] = r6;
+    if (r6.unreadable) {
+      failures.push({ name: `${name} (R6 security scanner)`, error: r6.unreadable });
+    } else {
+      broken[name].push(...r6.broken);
+    }
+  }
   const migrations = Object.keys(snapshots).length ? migrationStatus(snapshots) : null;
 
-  const report = formatReport({ projectNames, failures, migrations, shown, hidden, unused, broken, expectedErrors });
+  const report = formatReport({ projectNames, failures, migrations, shown, hidden, unused, broken, expectedErrors, scanner });
   return { code: exitCodeFor({ failures, shown, broken, expectedErrors }), report };
 }
 
@@ -517,11 +642,11 @@ const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(pat
 if (invokedDirectly) {
   run({ argv: process.argv.slice(2) }).then(
     ({ code, report }) => {
-      console.log(report);
+      console.log(redactConnectionStrings(report));
       process.exitCode = code;
     },
     (err) => {
-      console.log(`env-diff: unexpected failure: ${err?.message ?? err}`);
+      console.log(redactConnectionStrings(`env-diff: unexpected failure: ${err?.message ?? err}`));
       process.exitCode = 2;
     },
   );

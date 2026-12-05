@@ -99,7 +99,7 @@ jobs:
           deno test --allow-net --allow-env --allow-read --node-modules-dir=none \
             supabase/tests/account_setup_consent.test.ts
 
-      - name: Run save_daily_check_ins + private uploads (spec 0071) + co-owner access (spec 0072) + sitter access (spec 0073) + reset-link redirect (spec 0074) + account deletion functions (spec 0075) + function permissions and invite emails (spec 0077) + rate-limit windows, AI context loaders and AI task requests (spec 0080) + weight access and retired tables (spec 0081) + pet sit dates (spec 0085) + Auth settings (spec 0090) integration tests
+      - name: Run save_daily_check_ins + private uploads (spec 0071) + co-owner access (spec 0072) + sitter access (spec 0073) + reset-link redirect (spec 0074) + account deletion functions (spec 0075) + function permissions and invite emails (spec 0077) + rate-limit windows, AI context loaders and AI task requests (spec 0080) + weight access and retired tables (spec 0081) + pet sit dates (spec 0085) + Auth settings (spec 0090) + realistic household (spec 0091) integration tests
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_DEV_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.sb_publishable }}
@@ -120,7 +120,8 @@ jobs:
             supabase/tests/ai_context.test.ts \
             supabase/tests/ai_tasks.test.ts \
             supabase/tests/vet_report_pdf.test.ts \
-            supabase/tests/weight_home.test.ts
+            supabase/tests/weight_home.test.ts \
+            supabase/tests/realistic_household.test.ts
 
       - name: Run Edge Function code checks (spec 0078 - exact library versions, no raw error messages; spec 0084 - only production reports to Sentry)
         run: |
@@ -158,6 +159,135 @@ jobs:
         run: |
           deno test --allow-net --allow-env --node-modules-dir=none \
             supabase/functions/resend-webhook/index.test.ts
+
+      # Spec 0091 (FR7): Supabase's security scanner on dev. Any error
+      # fails; any warning fails unless it's on
+      # supabase/security-advisor-accepted.json with a written reason
+      # (adding to that list is PROTECTED work). --db-url can't see Auth
+      # settings, so --db-url-mode skips "linked_only" entries when listing
+      # accepted entries no longer seen. The scan's stdout and stderr go to
+      # temp files and a non-zero exit fails the step before the checker
+      # runs. When nothing is found the CLI prints nothing to stdout and
+      # "No issues found" on stderr (exit 0); --cli-stderr lets the checker
+      # count only that exact shape as clean. Empty output with any other
+      # stderr still fails. The URL is passed only through the environment,
+      # never printed.
+      #
+      # Never print the CLI's stderr raw: on a bad address it echoes the whole
+      # connection string, password included, and GitHub only masks exact
+      # matches of the secret (a CI log leaked dev's password this way,
+      # 2026-12-03). The address, its trimmed form and its password (and the
+      # password URL-decoded, if different and 6+ characters) are masked up front, one line at
+      # a time so a stray newline in the secret can't print the rest of it.
+      # A secret with a line break inside it (not just around it) is refused
+      # before the scan runs. stderr is passed through redact_db_url (literal
+      # secret values, then any postgres:// or postgresql:// address) before
+      # it reaches the log. Tested in scripts/security-scan/ciScanStep.test.js.
+      - name: Security scanner (spec 0091)
+        env:
+          DEV_SUPABASE_DB_URL: ${{ secrets.DEV_SUPABASE_DB_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_url_raw="${DEV_SUPABASE_DB_URL:-}"
+          secret_values=()
+          # Mask a value one line at a time (CR or LF both split). A
+          # multi-line value is never echoed whole: ::add-mask:: would mask
+          # only its first line and print the rest as a plain log line.
+          # GitHub's runner un-escapes workflow-command data (%25 -> %,
+          # %0D -> CR, %0A -> LF) before saving a mask, so the line is
+          # escaped the way the actions toolkit's escapeData does ("%"
+          # first, then CR and LF) or a value with "%" in it would be saved
+          # as the wrong mask. secret_values keeps the unescaped line for
+          # literal redaction.
+          mask_value() {
+            local line escaped
+            while IFS= read -r line || [ -n "$line" ]; do
+              if [ -n "${line//[[:space:]]/}" ]; then
+                escaped="${line//"%"/%25}"
+                escaped="${escaped//$'\r'/%0D}"
+                escaped="${escaped//$'\n'/%0A}"
+                echo "::add-mask::$escaped"
+                secret_values+=("$line")
+              fi
+            done < <(printf '%s\n' "$1" | tr '\r' '\n')
+          }
+          mask_value "$db_url_raw"
+          # Strip surrounding whitespace (newlines included) with bash
+          # patterns, not a per-line sed.
+          db_url_trimmed="${db_url_raw#"${db_url_raw%%[![:space:]]*}"}"
+          db_url_trimmed="${db_url_trimmed%"${db_url_trimmed##*[![:space:]]}"}"
+          if [ -z "$db_url_trimmed" ]; then
+            echo "::error::The DEV_SUPABASE_DB_URL secret is not set, so the security scanner can't run. Add it in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          case "$db_url_trimmed" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::The DEV_SUPABASE_DB_URL secret has a line break inside it, so the security scanner can't use it. Re-enter it as one line in GitHub -> Settings -> Secrets and variables -> Actions."
+              exit 1
+              ;;
+          esac
+          # The secret holds the RAW password (symbols allowed); the CLI needs
+          # it percent-encoded. dbUrl.mjs splits the address and rebuilds it
+          # with the password encoded (value passed by environment, never as
+          # an argument). Output: NUL-separated rebuilt address, raw, encoded
+          # and decoded password, into a temp file; nothing is printed.
+          # Temp files (URL fields, CLI output) are removed on any exit,
+          # including an interrupted step.
+          db_parts="" scan_out="" scan_err=""
+          trap 'rm -f "$db_parts" "$scan_out" "$scan_err"' EXIT
+          db_parts="$(mktemp)"
+          parts_status=0
+          DB_URL="$db_url_trimmed" node scripts/security-scan/dbUrl.mjs >"$db_parts" || parts_status=$?
+          if [ "$parts_status" -ne 0 ]; then
+            rm -f "$db_parts"
+            echo "::error::The DEV_SUPABASE_DB_URL secret doesn't look like postgresql://USER:PASSWORD@HOST:PORT/DATABASE (with the raw password), so the security scanner can't use it. Re-enter it in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          db_url_encoded="" db_pw="" db_pw_encoded="" db_pw_decoded=""
+          {
+            IFS= read -r -d '' db_url_encoded || true
+            IFS= read -r -d '' db_pw || true
+            IFS= read -r -d '' db_pw_encoded || true
+            IFS= read -r -d '' db_pw_decoded || true
+          } <"$db_parts"
+          rm -f "$db_parts"
+          if [ -z "$db_url_encoded" ] || [ -z "$db_pw" ]; then
+            echo "::error::The security scanner couldn't prepare the DEV_SUPABASE_DB_URL address, so the scan can't run."
+            exit 1
+          fi
+          # Longest first, so the whole address is hidden before its password.
+          secret_values=("$db_url_raw" "$db_url_encoded" "${secret_values[@]}")
+          mask_value "$db_url_trimmed"
+          mask_value "$db_url_encoded"
+          # Encoded before raw: a raw password can sit inside its encoded form.
+          if [ "$db_pw_encoded" != "$db_pw" ]; then mask_value "$db_pw_encoded"; fi
+          mask_value "$db_pw"
+          # The decoded password only when it differs from the raw one and is
+          # at least 6 characters: a short one (e.g. "%41" decodes to "A")
+          # would garble the log by hiding every match of a common string.
+          if [ -n "$db_pw_decoded" ] && [ "$db_pw_decoded" != "$db_pw" ] && [ "${#db_pw_decoded}" -ge 6 ]; then
+            mask_value "$db_pw_decoded"
+          fi
+          redact_db_url() {
+            local text secret_value
+            text="$(cat)"
+            for secret_value in "${secret_values[@]}"; do
+              if [ -n "$secret_value" ]; then text="${text//"$secret_value"/[hidden]}"; fi
+            done
+            printf '%s\n' "$text" | sed -E 's#[Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?://[^[:space:]]*#postgresql://[hidden]#g'
+          }
+          scan_out="$(mktemp)"
+          scan_err="$(mktemp)"
+          scan_status=0
+          npx --yes supabase@2.109.1 db advisors --db-url "$db_url_encoded" --type security --level info -o json \
+            >"$scan_out" 2>"$scan_err" || scan_status=$?
+          if [ -s "$scan_err" ]; then redact_db_url <"$scan_err" >&2; fi
+          if [ "$scan_status" -ne 0 ]; then
+            echo "::error::The security scanner exited with code $scan_status, so the scan failed."
+            exit 1
+          fi
+          node scripts/security-scan/check-advisors.mjs --db-url-mode --cli-stderr "$scan_err" "$scan_out"
 
   e2e:
     runs-on: ubuntu-latest
