@@ -75,3 +75,59 @@ export async function deleteTestPet(client, petId) {
     console.warn(`cleanup: could not delete pet ${petId}: ${err?.message ?? err}`);
   }
 }
+
+// Spec 0092 (FR1): wait until nothing that could move or resize an element
+// is still animating, then measure. Radix dialogs zoom in over ~200ms
+// (`zoom-in-95`, src/components/ui/dialog.jsx) and toasts slide in
+// (src/components/ui/toast.jsx), so a boundingBox() taken straight after
+// "visible" can catch a 44px button mid-zoom at ~42px (PA-64) or a toast
+// still 1px off-screen. Use this before every size/position measurement
+// inside something that animates open.
+//
+// - Animations that repeat forever (spinners, pulses: iterations ===
+//   Infinity) and paused ones are ignored, so this never waits on them.
+// - With `locator`, only animations that can change that element's geometry
+//   count: ones on the element or its ancestors (the dialog/toast container
+//   that zooms or slides), or inside its nearest dialog, alert dialog or
+//   toast (or the whole page if it has none). Without it, every finite
+//   running animation or transition on the page counts.
+// - Bounded by its own `timeout` (default 5s); on timeout it throws naming
+//   the animations still running.
+export async function waitForAnimations(page, locator, { timeout = 5000 } = {}) {
+  // Runs in the browser. Returns the still-running animations' names when
+  // `report` is set, otherwise true once there are none.
+  const scan = ({ el, report }) => {
+    const scope =
+      el?.closest('[role="dialog"], [role="alertdialog"], [data-radix-toast-viewport], li[role="status"]') ??
+      document.documentElement;
+    const running = document
+      .getAnimations()
+      .filter((a) => a.playState === 'running' || a.pending)
+      .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+      .filter((a) => {
+        if (!el) return true;
+        const target = a.effect?.target;
+        if (!target) return true;
+        return target.contains(el) || scope.contains(target);
+      });
+    if (!report) return running.length === 0;
+    return running.map((a) => {
+      const t = a.effect?.target;
+      const what = a.animationName || a.transitionProperty || a.id || 'animation';
+      const role = t?.getAttribute('role');
+      return `${what} on ${t ? `${t.tagName.toLowerCase()}${role ? `[role=${role}]` : ''}` : 'no target'}`;
+    });
+  };
+
+  const handle = locator ? await locator.elementHandle({ timeout }) : null;
+  try {
+    await page.waitForFunction(scan, { el: handle, report: false }, { timeout });
+  } catch (err) {
+    const still = await page.evaluate(scan, { el: handle, report: true }).catch(() => []);
+    throw new Error(
+      `waitForAnimations: animations still running after ${timeout}ms: ${still.join(', ') || '(none left by the time of this check)'}. ${err?.message ?? ''}`,
+    );
+  } finally {
+    await handle?.dispose();
+  }
+}

@@ -11,7 +11,7 @@
 // regression is structural — the toast never gets pinned to the viewport
 // — so this test walks the DOM for a `position: fixed` ancestor instead,
 // which is what genuinely broke here (see spec 0061's investigation).
-import { test, expect } from './fixtures.js';
+import { test, expect, waitForAnimations } from './fixtures.js';
 
 test('a toast is pinned to the viewport (position: fixed ancestor), not just present in the DOM', async ({ page }) => {
   await page.goto('/account');
@@ -48,6 +48,9 @@ test('a toast is pinned to the viewport (position: fixed ancestor), not just pre
 
     // A second, direct check: the toast's own bounding box must actually
     // fall within the visible viewport, not just have a fixed ancestor.
+    // Spec 0092: the toast slides in; mid-slide it once measured 1px
+    // off-screen (2026-11-23), so measure only once it has settled.
+    await waitForAnimations(page, toastText);
     const box = await toastText.boundingBox();
     const viewport = page.viewportSize();
     expect(box).not.toBeNull();
