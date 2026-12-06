@@ -300,7 +300,7 @@ jobs:
     # context in container.image, so the tag lives only here and the check
     # step reads it back out of this file.
     container:
-      image: mcr.microsoft.com/playwright:v1.62.1-noble
+      image: mcr.microsoft.com/playwright:v1.61.0-noble
     # 30 minutes (spec 0092, FR2; was 20). The suite itself now takes about
     # 16 minutes of tests (15.6 measured 2026-12), up from 7.1 in 2026-08.
     # It runs one test at a time because playwright.config.js's workers:1
