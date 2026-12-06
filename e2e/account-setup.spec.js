@@ -25,11 +25,11 @@ import { readFileSync, existsSync } from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import { test, expect } from '@playwright/test';
+import { DEV_PROJECT_REF } from './testPets.js';
 
 dotenv.config({ path: '.env.playwright' });
 
 const SIGNED_OUT = { cookies: [], origins: [] };
-const DEV_PROJECT_REF = 'rebvizgpchpzjpoohjrd';
 const FINISH_TITLE = 'Finish setting up your account';
 const FINISH_SUBTITLE = 'Create a password and review our terms to start using Wysker Watch.';
 const CONSENT_TITLE = 'One quick thing before you continue';

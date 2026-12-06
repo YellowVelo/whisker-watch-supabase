@@ -11,7 +11,7 @@ import { createClient } from '@supabase/supabase-js';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import { deleteTestPet } from './testPets.js';
+import { deleteTestPet, isDevSupabaseUrl, isStaleTestPet, SWEEP_MAX_AGE_MS } from './testPets.js';
 
 dotenv.config({ path: '.env.playwright' });
 
@@ -58,38 +58,30 @@ export default async function globalSetup(config) {
   await page.context().storageState({ path: AUTH_FILE });
   await browser.close();
 
-  await sweepStaleTestPets(supabase, data.session.user.id);
+  await sweepStaleTestPets(supabase, data.session.user.id, supabaseUrl);
 }
 
 // Spec 0092 (FR7): leftover "E2E ..." pets from crashed or interrupted runs
 // pile up on test1@ and break later tests (e.g. Catch-Up counting missed
 // days for the wrong pet). Before each run, delete test1@'s own pets named
-// "E2E ..." that are over 2 hours old. Stricter rule (Lynn, 2026-12-04):
-// some tests backdate created_at, so when the name ends in a millisecond
-// time stamp, that stamp must also be over 2 hours old; a name with no
-// trailing stamp relies on created_at alone. Uses the signed-in test1@
-// client (Publishable key), so it can only ever see and delete test1@'s
-// own pets. Never throws: a clean-up problem must not stop the run.
-export const SWEEP_MAX_AGE_MS = 2 * 60 * 60 * 1000;
-const TRAILING_TIMESTAMP = /\s(\d{12,})$/;
-
-export function isStaleTestPet(pet, now = Date.now()) {
-  const cutoff = now - SWEEP_MAX_AGE_MS;
-  if (!/^E2E /i.test(pet?.name ?? '')) return false;
-  if (!(new Date(pet.created_at).getTime() < cutoff)) return false;
-  const stamp = pet.name.match(TRAILING_TIMESTAMP);
-  if (stamp && !(Number(stamp[1]) < cutoff)) return false;
-  return true;
-}
-
-async function sweepStaleTestPets(client, userId) {
+// "E2E ..." (case-sensitive) that are over 2 hours old, with the stricter
+// time-stamp rule; isStaleTestPet in testPets.js decides. Runs only when
+// VITE_SUPABASE_URL is wysker-watch-dev; on any other project it logs that
+// it skipped. Uses the signed-in test1@ client (Publishable key), so it can
+// only ever see and delete test1@'s own pets. Never throws: a clean-up
+// problem must not stop the run.
+async function sweepStaleTestPets(client, userId, supabaseUrl) {
+  if (!isDevSupabaseUrl(supabaseUrl)) {
+    console.log('global-setup sweep: skipped, VITE_SUPABASE_URL is not wysker-watch-dev');
+    return;
+  }
   try {
     const cutoffIso = new Date(Date.now() - SWEEP_MAX_AGE_MS).toISOString();
     const { data: pets, error } = await client
       .from('pets')
       .select('id, name, created_at')
       .eq('created_by', userId)
-      .ilike('name', 'E2E %')
+      .like('name', 'E2E %')
       .lt('created_at', cutoffIso);
     if (error) throw error;
 

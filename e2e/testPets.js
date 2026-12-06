@@ -30,3 +30,36 @@ export async function deleteTestPet(client, petId) {
     return false;
   }
 }
+
+// Spec 0092: the dev project's ref. account-setup.spec.js's seeded tests and
+// global-setup.js's pre-run sweep both refuse to touch any other project.
+export const DEV_PROJECT_REF = 'rebvizgpchpzjpoohjrd';
+
+export function isDevSupabaseUrl(url) {
+  try {
+    return new URL(url).hostname.split('.')[0] === DEV_PROJECT_REF;
+  } catch {
+    return false;
+  }
+}
+
+// Spec 0092 (FR7): which of test1@'s pets the pre-run sweep deletes. Only
+// names starting with exactly "E2E " (case-sensitive) and created over 2
+// hours ago. Stricter rule (Lynn, 2026-12-04): some tests backdate
+// created_at, so when the name ends in a millisecond time stamp (optionally
+// followed by a "-<number>" suffix, e.g. weight-log.spec.js's
+// `E2E Weight Pet ${Date.now()}-${n}`), that stamp must also be over 2 hours
+// old; a name with no trailing stamp relies on created_at alone. Pure, so the
+// unit tests in scripts/e2e/testPets.test.js can check it.
+export const SWEEP_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+const TRAILING_TIMESTAMP = /\s(\d{12,})(?:-\d+)?$/;
+
+export function isStaleTestPet(pet, now = Date.now()) {
+  const cutoff = now - SWEEP_MAX_AGE_MS;
+  const name = pet?.name ?? '';
+  if (!/^E2E /.test(name)) return false;
+  if (!(new Date(pet.created_at).getTime() < cutoff)) return false;
+  const stamp = name.match(TRAILING_TIMESTAMP);
+  if (stamp && !(Number(stamp[1]) < cutoff)) return false;
+  return true;
+}

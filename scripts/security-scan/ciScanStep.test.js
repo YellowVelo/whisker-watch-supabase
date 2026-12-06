@@ -65,7 +65,9 @@ function masks(run) {
   );
 }
 
-describe('CI security scanner step never prints the database address', () => {
+// Spec 0092 (FR10, PA-56): each bash run here can take ~4s on a busy machine,
+// close to vitest's 5s default, which made the unit suite fail now and then.
+describe('CI security scanner step never prints the database address', { timeout: 20_000 }, () => {
   it('the step no longer prints the CLI stderr raw', () => {
     const script = scannerScript();
     expect(script).not.toMatch(/cat "\$scan_err"/);
