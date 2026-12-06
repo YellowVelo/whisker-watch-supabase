@@ -547,6 +547,8 @@ test1('0088 AC2: clicking the year in a saved sit\'s dates and typing a new one 
     await expect(endInput).toHaveValue('2025-11-28');
 
     // The year is the third part of MM/DD/YYYY; click on it, then type.
+    // Spec 0092: the dialog zooms in; measure only once it has finished.
+    await waitForAnimations(page, startInput);
     for (const input of [startInput, endInput]) {
       // Measure this box's own displayed MM/DD/ prefix, from its value.
       const { yearX, y } = await input.evaluate((el) => {
@@ -938,6 +940,8 @@ test1('0088 QA AC2: a sit loaded with end year 272026 can be fixed by clicking t
     expect((await dateBoxRendering(page, 'sit-end-date')).text).toBe('11/28/272026');
 
     // Click inside the year part (measured from the box's own drawn parts).
+    // Spec 0092: the dialog zooms in; measure only once it has finished.
+    await waitForAnimations(page, endInput);
     const drawn = await dateBoxRendering(page, 'sit-end-date');
     const endBox = await endInput.boundingBox();
     await endInput.click({ position: { x: drawn.textRight - endBox.x - 10, y: 22 } });
@@ -1077,6 +1081,8 @@ test1('phone width: sit card header buttons and task-chip "x" buttons fit at 375
     }
     const removeButtons = dialog.getByRole('button', { name: /^Remove / });
     await expect(removeButtons).toHaveCount(6);
+    // Spec 0092: the dialog zooms in; measure only once it has finished.
+    await waitForAnimations(page, removeButtons.first());
     const chips = await removeButtons.evaluateAll((btns) => btns.map((b) => {
       const chip = /** @type {HTMLElement} */ (b.parentElement).getBoundingClientRect();
       const btn = b.getBoundingClientRect();
