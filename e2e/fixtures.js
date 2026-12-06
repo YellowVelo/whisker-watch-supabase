@@ -71,8 +71,11 @@ export { deleteTestPet } from './testPets.js';
 // - With `locator`, only animations that can change that element's geometry
 //   count: ones on the element or its ancestors (the dialog/toast container
 //   that zooms or slides), or inside its nearest dialog, alert dialog or
-//   toast (or the whole page if it has none). Without it, every finite
-//   running animation or transition on the page counts.
+//   toast (or the whole page if it has none). A toast is matched as
+//   `li[data-swipe-direction]`: @radix-ui/react-toast 1.2.15 renders each
+//   toast as an <li> with that attribute and no role (its role="status"
+//   element is a separate, visually hidden announcer). Without `locator`,
+//   every finite running animation or transition on the page counts.
 // - Bounded by its own `timeout` (default 5s); on timeout it throws naming
 //   the animations still running.
 export async function waitForAnimations(page, locator, { timeout = 5000 } = {}) {
@@ -80,7 +83,7 @@ export async function waitForAnimations(page, locator, { timeout = 5000 } = {}) 
   // `report` is set, otherwise true once there are none.
   const scan = ({ el, report }) => {
     const scope =
-      el?.closest('[role="dialog"], [role="alertdialog"], [data-radix-toast-viewport], li[role="status"]') ??
+      el?.closest('[role="dialog"], [role="alertdialog"], li[data-swipe-direction]') ??
       document.documentElement;
     const running = document
       .getAnimations()

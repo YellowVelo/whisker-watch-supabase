@@ -20,6 +20,8 @@ export default defineConfig({
     // URLs with a scheme in: file and data are supported").
     // e2e/**/*.spec.js are Playwright tests, run via `npm run test:e2e` —
     // same reason, vitest's default glob matches *.spec.js anywhere.
-    exclude: ['**/node_modules/**', 'supabase/functions/**', 'supabase/tests/**', 'e2e/**'],
+    // .claude/** holds other Claude Code sessions' worktrees (spec 0092,
+    // FR9); their tests belong to their own branches, not this checkout.
+    exclude: ['**/node_modules/**', 'supabase/functions/**', 'supabase/tests/**', 'e2e/**', '.claude/**'],
   },
 });

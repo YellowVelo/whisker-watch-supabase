@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const captureException = vi.fn();
 vi.mock('@sentry/react', () => ({
@@ -20,6 +20,18 @@ async function loadModule({ dsn, environment } = {}) {
   vi.stubEnv('VITE_SENTRY_ENVIRONMENT', environment ?? (dsn ? 'production' : ''));
   return import('./errorMonitoring.js');
 }
+
+// Warm the import once, with a generous hook timeout (spec 0092, FR10). The
+// first dynamic import after vi.resetModules() has to transform
+// errorMonitoring.js and everything it imports, which on a cold, busy run
+// could exceed the first test's own 5s timeout. vi.resetModules() clears
+// only the module registry, not the transform cache, so every later
+// loadModule() below is fast. @sentry/react is mocked above, so warming
+// never loads the real Sentry SDK.
+beforeAll(async () => {
+  await loadModule();
+  vi.unstubAllEnvs();
+}, 30000);
 
 beforeEach(() => {
   captureException.mockReset();
