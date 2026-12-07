@@ -22,7 +22,13 @@ export default defineConfig({
   timeout: 30_000,
   use: {
     baseURL,
-    trace: 'retain-on-failure',
+    // Spec 0092 (FR4): no traces in CI. The repo is public, so CI's
+    // failure files can be downloaded by anyone, and a trace holds typed
+    // passwords, request bodies and login tokens. CI keeps only the error
+    // notes and a screenshot of the page at the failure (Lynn, 2026-12-06).
+    // Local runs still keep a trace for a failed test.
+    trace: process.env.CI ? 'off' : 'retain-on-failure',
+    screenshot: process.env.CI ? 'only-on-failure' : 'off',
   },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] }, testIgnore: /pwa-ios-safari\.spec\.js/ },

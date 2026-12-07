@@ -381,12 +381,22 @@ jobs:
       - run: npm ci
       - run: npx playwright test
 
-      # Spec 0092 (FR4, AC6): keep the failure recordings (traces,
-      # screenshots, error notes) for 14 days. Nothing is uploaded when
-      # every test passes.
+      # Spec 0092 (FR4, AC6): keep the failure recordings for 14 days:
+      # error notes (error-context.md) and screenshots only. Never traces,
+      # videos or network logs: this repo is public, so anyone on GitHub
+      # can download these files, and a trace holds typed passwords,
+      # request bodies and login tokens (Lynn, 2026-12-06).
+      # playwright.config.js already turns traces off in CI; the exclusions
+      # below are a second guard in case that setting ever changes.
+      # Nothing is uploaded when every test passes.
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: playwright-report
-          path: test-results/
+          path: |
+            test-results/
+            !test-results/**/*.zip
+            !test-results/**/*.webm
+            !test-results/**/*.har
+            !test-results/**/trace*
           retention-days: 14
