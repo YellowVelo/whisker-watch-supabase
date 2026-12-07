@@ -104,6 +104,10 @@ describe('isDevSupabaseUrl', () => {
     expect(isDevSupabaseUrl('https://rebvizgpchpzjpoohjrd.supabase.co')).toBe(true);
     expect(isDevSupabaseUrl('https://abcdefghijklmnopqrst.supabase.co')).toBe(false);
     expect(isDevSupabaseUrl('https://evil.example/rebvizgpchpzjpoohjrd')).toBe(false);
+    expect(isDevSupabaseUrl('https://rebvizgpchpzjpoohjrd.evil.example')).toBe(false);
+    expect(isDevSupabaseUrl('https://rebvizgpchpzjpoohjrd.supabase.co.evil.example')).toBe(false);
+    expect(isDevSupabaseUrl('https://rebvizgpchpzjpoohjrd.supabase.co:443/rest/v1/')).toBe(true);
+    expect(isDevSupabaseUrl('https://REBVIZGPCHPZJPOOHJRD.supabase.co')).toBe(true);
     expect(isDevSupabaseUrl('')).toBe(false);
     expect(isDevSupabaseUrl(undefined)).toBe(false);
   });

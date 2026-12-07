@@ -33,11 +33,14 @@ export async function deleteTestPet(client, petId) {
 
 // Spec 0092: the dev project's ref. account-setup.spec.js's seeded tests and
 // global-setup.js's pre-run sweep both refuse to touch any other project.
+// The whole host must match (any port or path is fine), so a look-alike such
+// as `rebvizgpchpzjpoohjrd.evil.example` is refused (spec 0092 QA).
 export const DEV_PROJECT_REF = 'rebvizgpchpzjpoohjrd';
+const DEV_HOST = `${DEV_PROJECT_REF}.supabase.co`;
 
 export function isDevSupabaseUrl(url) {
   try {
-    return new URL(url).hostname.split('.')[0] === DEV_PROJECT_REF;
+    return new URL(url).hostname === DEV_HOST;
   } catch {
     return false;
   }

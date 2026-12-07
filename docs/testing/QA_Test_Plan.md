@@ -177,7 +177,7 @@ A one-page checklist run against every `Critical`/`High` page before the Accessi
 
 | Case | Priority | Coverage |
 |---|---|---|
-| Start a Daily Check-In, mark Great Day, status flips to "Edit…" | Critical | `[Playwright: daily-checkin.spec.js]` — **known test bug (found 2026-12-06, spec 0092 QA, not fixed):** its clean-up deletes the check-in for the UTC date, but the app saves it on test1@'s New York date, so every run between 7pm and midnight New York time leaves a check-in behind; after three such runs every pet is checked in and the test fails ("Start …'s Daily Check-In" never appears) |
+| Start a Daily Check-In, mark Great Day, status flips to "Edit…" | Critical | `[Playwright: daily-checkin.spec.js]` + `[Unit: scripts/e2e/checkInDate.test.js]` — **test bug fixed (found 2026-12-06, spec 0092 QA, FR7a):** its clean-up used to delete the check-in for the UTC date while the app saves on test1@'s own calendar date (New York on dev), so every run between 00:00 and 05:00 UTC left a check-in behind until no pet had a "Start" prompt. It now uses the same date rule as Home and deletes the row it made by id |
 | Mark Off Day / Tough Day with category selection and per-category detail follow-ups | Critical | `[Manual]` — no automated coverage of this branch today; only the Great Day happy path is automated. |
 | Save is disabled until every selected category has an answer | High | `[Manual]` |
 | Closing the sheet mid-flow (not while saving) does not silently lose data without the user realizing | High | `[Manual]` |
