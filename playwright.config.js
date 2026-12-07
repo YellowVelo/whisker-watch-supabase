@@ -24,8 +24,9 @@ export default defineConfig({
     baseURL,
     // Spec 0092 (FR4): no traces in CI. The repo is public, so CI's
     // failure files can be downloaded by anyone, and a trace holds typed
-    // passwords, request bodies and login tokens. CI keeps only the error
-    // notes and a screenshot of the page at the failure (Lynn, 2026-12-06).
+    // passwords, request bodies and login tokens. CI uploads only a
+    // screenshot of the page at the failure (Lynn, 2026-12-06); see the
+    // e2e upload step in ci.yml for why error-context.md is left out too.
     // Local runs still keep a trace for a failed test.
     trace: process.env.CI ? 'off' : 'retain-on-failure',
     screenshot: process.env.CI ? 'only-on-failure' : 'off',

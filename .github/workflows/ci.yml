@@ -381,13 +381,17 @@ jobs:
       - run: npm ci
       - run: npx playwright test
 
-      # Spec 0092 (FR4, AC6): keep the failure recordings for 14 days:
-      # error notes (error-context.md) and screenshots only. Never traces,
-      # videos or network logs: this repo is public, so anyone on GitHub
-      # can download these files, and a trace holds typed passwords,
-      # request bodies and login tokens (Lynn, 2026-12-06).
-      # playwright.config.js already turns traces off in CI; the exclusions
-      # below are a second guard in case that setting ever changes.
+      # Spec 0092 (FR4, AC6): keep a screenshot of each failure for 14
+      # days. Nothing else: this repo is public, so anyone on GitHub can
+      # download these files (Lynn, 2026-12-06: "save safe parts only").
+      # - Traces, videos and network logs hold typed passwords, request
+      #   bodies and login tokens. playwright.config.js turns traces off in
+      #   CI; the exclusions below are a second guard.
+      # - error-context.md is excluded too: its page snapshot lists what
+      #   was typed into every box, passwords included (shown 2026-12-06,
+      #   run 47721781868, with a dummy value). The same error details are
+      #   in the "npx playwright test" step's log above, where GitHub hides
+      #   secret values. Screenshots show password boxes as dots.
       # Nothing is uploaded when every test passes.
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -399,4 +403,5 @@ jobs:
             !test-results/**/*.webm
             !test-results/**/*.har
             !test-results/**/trace*
+            !test-results/**/error-context.md
           retention-days: 14
