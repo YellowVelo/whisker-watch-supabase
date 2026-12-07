@@ -1,7 +1,7 @@
 // Spec 0036: Edit Pet and Conditions split off the old shared EditPetSheet
 // into two routed pages. Covers the spec's Test Plan directly — each test
 // below maps to one Acceptance Criterion.
-import { test, expect, waitForOnboardingStep } from './fixtures.js';
+import { test, expect, waitForOnboardingStep, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -20,7 +20,7 @@ async function deletePetsByName(names) {
   for (const name of names) {
     const { data: pets } = await supabase.from('pets').select('id').eq('name', name);
     for (const pet of pets ?? []) {
-      await supabase.functions.invoke('delete-pet', { body: { pet_id: pet.id } });
+      await deleteTestPet(supabase, pet.id);
     }
   }
 }

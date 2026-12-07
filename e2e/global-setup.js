@@ -11,6 +11,7 @@ import { createClient } from '@supabase/supabase-js';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
+import { deleteTestPet, isDevSupabaseUrl, isStaleTestPet, SWEEP_MAX_AGE_MS } from './testPets.js';
 
 dotenv.config({ path: '.env.playwright' });
 
@@ -56,4 +57,47 @@ export default async function globalSetup(config) {
   fs.mkdirSync(path.dirname(AUTH_FILE), { recursive: true });
   await page.context().storageState({ path: AUTH_FILE });
   await browser.close();
+
+  await sweepStaleTestPets(supabase, data.session.user.id, supabaseUrl);
+}
+
+// Spec 0092 (FR7): leftover "E2E ..." pets from crashed or interrupted runs
+// pile up on test1@ and break later tests (e.g. Catch-Up counting missed
+// days for the wrong pet). Before each run, delete test1@'s own pets named
+// "E2E ..." (case-sensitive) that are over 2 hours old, with the stricter
+// time-stamp rule; isStaleTestPet in testPets.js decides. Runs only when
+// VITE_SUPABASE_URL is wysker-watch-dev; on any other project it logs that
+// it skipped. Uses the signed-in test1@ client (Publishable key), so it can
+// only ever see and delete test1@'s own pets. Never throws: a clean-up
+// problem must not stop the run.
+async function sweepStaleTestPets(client, userId, supabaseUrl) {
+  if (!isDevSupabaseUrl(supabaseUrl)) {
+    console.log('global-setup sweep: skipped, VITE_SUPABASE_URL is not wysker-watch-dev');
+    return;
+  }
+  try {
+    const cutoffIso = new Date(Date.now() - SWEEP_MAX_AGE_MS).toISOString();
+    const { data: pets, error } = await client
+      .from('pets')
+      .select('id, name, created_at')
+      .eq('created_by', userId)
+      .like('name', 'E2E %')
+      .lt('created_at', cutoffIso);
+    if (error) throw error;
+
+    const stale = (pets ?? []).filter((pet) => isStaleTestPet(pet));
+    let removed = 0;
+    for (const pet of stale) {
+      if (await deleteTestPet(client, pet.id)) {
+        removed += 1;
+        console.log(`global-setup sweep: removed stale test pet "${pet.name}" (${pet.id})`);
+      }
+    }
+    console.log(
+      `global-setup sweep: removed ${removed} of ${stale.length} stale E2E pet(s) ` +
+      `(${(pets ?? []).length - stale.length} skipped: time stamp in name under 2 hours old)`
+    );
+  } catch (err) {
+    console.warn(`global-setup sweep: failed, continuing the run anyway: ${err?.message ?? err}`);
+  }
 }

@@ -54,24 +54,65 @@ export async function dismissAnyOpenSheet(page) {
   }
 }
 
-// Spec 0083: signed-in users can't delete a `pets` row directly (migration
-// 0062), so test cleanups delete a throwaway pet the way the app does. The
-// primary owner first removes the pet's co-owner rows (allowed by 0056), so
-// delete-pet sees a pet with no co-owners and deletes it for good (scenario
-// S3) instead of handing it to a co-owner. `client` must be the primary
-// owner's own signed-in client. Best-effort: a failed cleanup is logged,
-// never thrown, so it can't hide the test's own result.
-export async function deleteTestPet(client, petId) {
-  if (!petId) return;
+// deleteTestPet lives in testPets.js (spec 0092) so global-setup.js can use
+// it too; re-exported here so every spec keeps importing it from fixtures.js.
+export { deleteTestPet } from './testPets.js';
+
+// Spec 0092 (FR1): wait until nothing that could move or resize an element
+// is still animating, then measure. Radix dialogs zoom in over ~200ms
+// (`zoom-in-95`, src/components/ui/dialog.jsx) and toasts slide in
+// (src/components/ui/toast.jsx), so a boundingBox() taken straight after
+// "visible" can catch a 44px button mid-zoom at ~42px (PA-64) or a toast
+// still 1px off-screen. Use this before every size/position measurement
+// inside something that animates open.
+//
+// - Animations that repeat forever (spinners, pulses: iterations ===
+//   Infinity) and paused ones are ignored, so this never waits on them.
+// - With `locator`, only animations that can change that element's geometry
+//   count: ones on the element or its ancestors (the dialog/toast container
+//   that zooms or slides), or inside its nearest dialog, alert dialog or
+//   toast (or the whole page if it has none). A toast is matched as
+//   `li[data-swipe-direction]`: @radix-ui/react-toast 1.2.15 renders each
+//   toast as an <li> with that attribute and no role (its role="status"
+//   element is a separate, visually hidden announcer). Without `locator`,
+//   every finite running animation or transition on the page counts.
+// - Bounded by its own `timeout` (default 5s); on timeout it throws naming
+//   the animations still running.
+export async function waitForAnimations(page, locator, { timeout = 5000 } = {}) {
+  // Runs in the browser. Returns the still-running animations' names when
+  // `report` is set, otherwise true once there are none.
+  const scan = ({ el, report }) => {
+    const scope =
+      el?.closest('[role="dialog"], [role="alertdialog"], li[data-swipe-direction]') ??
+      document.documentElement;
+    const running = document
+      .getAnimations()
+      .filter((a) => a.playState === 'running' || a.pending)
+      .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+      .filter((a) => {
+        if (!el) return true;
+        const target = a.effect?.target;
+        if (!target) return true;
+        return target.contains(el) || scope.contains(target);
+      });
+    if (!report) return running.length === 0;
+    return running.map((a) => {
+      const t = a.effect?.target;
+      const what = a.animationName || a.transitionProperty || a.id || 'animation';
+      const role = t?.getAttribute('role');
+      return `${what} on ${t ? `${t.tagName.toLowerCase()}${role ? `[role=${role}]` : ''}` : 'no target'}`;
+    });
+  };
+
+  const handle = locator ? await locator.elementHandle({ timeout }) : null;
   try {
-    const { error: coOwnerError } = await client.from('pet_co_owners').delete().eq('pet_id', petId);
-    if (coOwnerError) console.warn(`cleanup: could not remove co-owners of pet ${petId}: ${coOwnerError.message}`);
-    const { data, error } = await client.functions.invoke('delete-pet', { body: { pet_id: petId } });
-    if (error) console.warn(`cleanup: delete-pet failed for pet ${petId}: ${error.message}`);
-    else if (data?.mode !== 'deleted') {
-      console.warn(`cleanup: delete-pet did not delete pet ${petId} (mode: ${data?.mode ?? 'none'}); it may have been handed to a co-owner`);
-    }
+    await page.waitForFunction(scan, { el: handle, report: false }, { timeout });
   } catch (err) {
-    console.warn(`cleanup: could not delete pet ${petId}: ${err?.message ?? err}`);
+    const still = await page.evaluate(scan, { el: handle, report: true }).catch(() => []);
+    throw new Error(
+      `waitForAnimations: animations still running after ${timeout}ms: ${still.join(', ') || '(none left by the time of this check)'}. ${err?.message ?? ''}`,
+    );
+  } finally {
+    await handle?.dispose();
   }
 }

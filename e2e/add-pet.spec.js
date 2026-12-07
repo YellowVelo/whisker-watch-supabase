@@ -9,7 +9,7 @@
 // Information is Step 1 of the full-screen onboarding wizard. "Skip for
 // now" now lives in the wizard's header (available from Step 2 onward),
 // not on a one-time success screen.
-import { test, expect, waitForOnboardingStep } from './fixtures.js';
+import { test, expect, waitForOnboardingStep, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -32,7 +32,7 @@ test.afterEach(async () => {
     // Same delete-pet Edge Function the real Delete Pet flow
     // (PetProfileContent.jsx) uses — cleanup goes through the same
     // RLS/permission path a real user would hit, not a direct DB delete.
-    await supabase.functions.invoke('delete-pet', { body: { pet_id: pet.id } });
+    await deleteTestPet(supabase, pet.id);
   }
 });
 

@@ -10,7 +10,7 @@
 // classes but adds bg-card/border-border) — filtering that selector down
 // to the one containing this test's uniquely-named pet's heading isolates
 // this test's own card from every other pet already on test1@'s account.
-import { test, expect } from './fixtures.js';
+import { test, expect, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -36,7 +36,7 @@ function isoDateDaysAgo(days) {
 test.afterEach(async () => {
   if (!historyPetId) return;
   const { supabase } = await signInSupabase();
-  await supabase.functions.invoke('delete-pet', { body: { pet_id: historyPetId } });
+  await deleteTestPet(supabase, historyPetId);
   historyPetId = undefined;
 });
 

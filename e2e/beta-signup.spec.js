@@ -22,7 +22,7 @@
 // not admin" path — the public-page tests and the explicit-login admin
 // tests override storageState back off where they need a different
 // starting session.
-import { test, expect } from './fixtures.js';
+import { test, expect, waitForAnimations } from './fixtures.js';
 
 function scratchEmail(label) {
   return `e2e-scratch-${Date.now()}-${label}@wyskerwatch.com`;
@@ -150,7 +150,7 @@ test.describe('public /beta page', () => {
     // ~150ms after a tap, shrinking 2px each. Filling at machine speed
     // leaves those running, which would read as Submit moving. Let them
     // finish first so only the CAPTCHA can move anything.
-    await page.waitForFunction(() => document.getAnimations().length === 0);
+    await waitForAnimations(page);
     const before = await pageTop();
     releaseScript();
     await expect(submit).toBeEnabled({ timeout: 15000 });

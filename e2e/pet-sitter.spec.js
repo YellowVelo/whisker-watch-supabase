@@ -10,7 +10,7 @@
 // rather than touching e2e/global-setup.js or e2e/fixtures.js, which
 // every other spec in the suite depends on.
 import { test as base, expect } from '@playwright/test';
-import { test as test1, dismissAnyOpenSheet } from './fixtures.js';
+import { test as test1, dismissAnyOpenSheet, waitForAnimations, deleteTestPet } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -216,7 +216,7 @@ test.afterAll(async () => {
   // seeded check-in/observations rows. No separate cleanup needed.
   for (const petId of [petWithCheckinId, petNoCheckinId]) {
     if (!petId) continue;
-    await supabase.functions.invoke('delete-pet', { body: { pet_id: petId } });
+    await deleteTestPet(supabase, petId);
   }
 });
 
@@ -547,6 +547,8 @@ test1('0088 AC2: clicking the year in a saved sit\'s dates and typing a new one 
     await expect(endInput).toHaveValue('2025-11-28');
 
     // The year is the third part of MM/DD/YYYY; click on it, then type.
+    // Spec 0092: the dialog zooms in; measure only once it has finished.
+    await waitForAnimations(page, startInput);
     for (const input of [startInput, endInput]) {
       // Measure this box's own displayed MM/DD/ prefix, from its value.
       const { yearX, y } = await input.evaluate((el) => {
@@ -586,6 +588,8 @@ test1('0088 AC5: the calendar buttons are at least 44x44px with the approved lab
     const button = dialog.getByRole('button', { name: label, exact: true });
     await expect(button).toHaveAttribute('aria-label', label);
     await expect(button).toHaveAttribute('type', 'button');
+    // Spec 0092: the dialog zooms in; measure only once it has finished.
+    await waitForAnimations(page, button);
     const box = await button.boundingBox();
     expect(box, label).not.toBeNull();
     expect(box?.width, label).toBeGreaterThanOrEqual(44);
@@ -602,6 +606,8 @@ test1('0088 AC7: at 375px both date boxes and their calendar buttons fit without
   await startInput.fill('2026-12-28');
   await endInput.fill('2026-12-30');
 
+  // Spec 0092: the dialog zooms in; measure only once it has finished.
+  await waitForAnimations(page, startInput);
   const startBox = await startInput.boundingBox();
   const endBox = await endInput.boundingBox();
   const startButton = await dialog.getByRole('button', { name: 'Choose start date', exact: true }).boundingBox();
@@ -934,6 +940,8 @@ test1('0088 QA AC2: a sit loaded with end year 272026 can be fixed by clicking t
     expect((await dateBoxRendering(page, 'sit-end-date')).text).toBe('11/28/272026');
 
     // Click inside the year part (measured from the box's own drawn parts).
+    // Spec 0092: the dialog zooms in; measure only once it has finished.
+    await waitForAnimations(page, endInput);
     const drawn = await dateBoxRendering(page, 'sit-end-date');
     const endBox = await endInput.boundingBox();
     await endInput.click({ position: { x: drawn.textRight - endBox.x - 10, y: 22 } });
@@ -965,6 +973,8 @@ test1('0088 QA AC2: a sit loaded with end year 272026 can be fixed by clicking t
 // padding with test-only CSS really clips the date, and this check sees it.
 test1('0088 QA: the drawn date isn\'t clipped or covered at desktop and 375px, and the check catches a clipped one', async ({ page }) => {
   const check = async (label) => {
+    // Spec 0092: the dialog zooms in; measure only once it has finished.
+    await waitForAnimations(page, page.locator('#sit-start-date'));
     const out = [];
     for (const [id, name] of [['sit-start-date', 'Choose start date'], ['sit-end-date', 'Choose end date']]) {
       const r = await dateBoxRendering(page, id);
@@ -1071,6 +1081,8 @@ test1('phone width: sit card header buttons and task-chip "x" buttons fit at 375
     }
     const removeButtons = dialog.getByRole('button', { name: /^Remove / });
     await expect(removeButtons).toHaveCount(6);
+    // Spec 0092: the dialog zooms in; measure only once it has finished.
+    await waitForAnimations(page, removeButtons.first());
     const chips = await removeButtons.evaluateAll((btns) => btns.map((b) => {
       const chip = /** @type {HTMLElement} */ (b.parentElement).getBoundingClientRect();
       const btn = b.getBoundingClientRect();

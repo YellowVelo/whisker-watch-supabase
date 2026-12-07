@@ -8,7 +8,7 @@
 // and an email-only invite), so no privileged access is needed. Each test
 // makes and deletes its own pet and sit; the invite cascades with the sit.
 
-import { test, expect, deleteTestPet } from './fixtures.js';
+import { test, expect, deleteTestPet, waitForAnimations } from './fixtures.js';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 
@@ -74,6 +74,8 @@ test.describe('Share with Sitter dialog', () => {
     await expect(dialog.getByText(invitee)).toBeVisible();
 
     const remove = dialog.getByRole('button', { name: `Remove ${invitee}` });
+    // Spec 0092: the dialog zooms in; measuring mid-zoom read ~42px (PA-64).
+    await waitForAnimations(page, remove);
     const box = await remove.boundingBox();
     expect(box?.width).toBeGreaterThanOrEqual(44);
     expect(box?.height).toBeGreaterThanOrEqual(44);
