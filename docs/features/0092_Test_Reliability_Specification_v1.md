@@ -1,6 +1,6 @@
 # 0092_Test_Reliability_Specification_v1
 
-**Status:** Approved by Lynn 2026-12-04, as written.
+**Status:** Built and reviewed 2026-12-07 (final review PASS, QA PASS). Approved by Lynn 2026-12-04, as written, with three later decisions: stricter sweep rule (2026-12-04), screenshot-only failure uploads because the repo is public (2026-12-06), and the daily check-in date fix added during QA (FR7a).
 **Date:** 2026-12-04
 **Punch list:** PA-46, PA-48, PA-49, PA-56, PA-64, PA-75, PA-88 (bundle B07, "Test reliability"). PA-79 was already done.
 **Branch:** `claude/spec-0092-b07-test-reliability`
@@ -54,7 +54,7 @@
 
 - **AC1 (FR1).** Given the Share-with-Sitter dialog with one invited sitter, when the test measures the Remove button, then it does so only after every finite running animation on the button's own dialog (and its ancestors) has finished, and the button measures at least 44×44. Animations that repeat forever (spinners) are ignored, so the wait can't hang; it gives up after a set time (5 seconds by default) with an error naming the animations still running.
 - **AC2 (FR1).** The same wait is used before every size/position measurement inside `pet-sitter.spec.js`'s New Pet Sit dialog tests (0088 AC5, AC7 and QA) and `toast-visibility.spec.js`'s viewport check. `beta-signup.spec.js` uses the shared helper in place of its own copy.
-- **AC3 (FR1).** Given the wait is removed temporarily, when AC10 runs 20 times in a row locally (`--repeat-each=20`), then at least one run measures under 44px. With the wait back, all 20 pass. This proves the fix fixes the real cause, not luck.
+- **AC3 (FR1).** Given the wait is removed temporarily, when AC10 runs 20 times in a row locally (`--repeat-each=20`), then at least one run measures under 44px. With the wait back, all 20 pass. This proves the fix fixes the real cause, not luck. *Result (2026-12-05/06):* not reproduced at normal speed locally (the list loads after the zoom ends, so it measured 44px even without the wait, 20/20 and 10/10). With animations slowed 10× to stand in for a slow CI runner, it failed 20/20 without the wait (about 42px) and passed 20/20 with it. `e2e/wait-for-animations.spec.js` also tests the helper on a test page made for it.
 - **AC4 (FR2, FR3).** Given a CI run, then the e2e job has no "install browsers" step, its limit is 30 minutes, and it starts tests within 3 minutes of the job starting.
 - **AC5 (FR3).** Given the container tag and `package-lock.json`'s Playwright version differ, then the job fails before running tests, and the message names both versions.
 - **AC6 (FR4).** Given an e2e test fails in CI, then the run's page has a downloadable "playwright-report" item with that test's screenshot, and no trace or error notes file. A dummy value typed into a password box in that failing test appears in none of the item's files. Given every test passes, nothing is uploaded.
