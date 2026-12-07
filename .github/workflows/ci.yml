@@ -386,22 +386,19 @@ jobs:
       # download these files (Lynn, 2026-12-06: "save safe parts only").
       # - Traces, videos and network logs hold typed passwords, request
       #   bodies and login tokens. playwright.config.js turns traces off in
-      #   CI; the exclusions below are a second guard.
-      # - error-context.md is excluded too: its page snapshot lists what
-      #   was typed into every box, passwords included (shown 2026-12-06,
-      #   run 47721781868, with a dummy value). The same error details are
-      #   in the "npx playwright test" step's log above, where GitHub hides
-      #   secret values. Screenshots show password boxes as dots.
-      # Nothing is uploaded when every test passes.
+      #   CI; uploading only screenshots is a second guard.
+      # - error-context.md is never uploaded either: its page snapshot lists
+      #   what was typed into every box, passwords included (shown
+      #   2026-12-06, run 47721781868, with a dummy value). The same error
+      #   details are in the "npx playwright test" step's log above, where
+      #   GitHub hides secret values. Screenshots show password boxes as dots.
+      # Only .png screenshots are uploaded (allow-list), so any new file type
+      # Playwright writes stays out by default. Nothing is uploaded when every
+      # test passes, or when a failure left no screenshot.
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: playwright-report
-          path: |
-            test-results/
-            !test-results/**/*.zip
-            !test-results/**/*.webm
-            !test-results/**/*.har
-            !test-results/**/trace*
-            !test-results/**/error-context.md
+          path: test-results/**/*.png
+          if-no-files-found: ignore
           retention-days: 14
