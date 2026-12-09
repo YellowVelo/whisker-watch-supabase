@@ -24,11 +24,22 @@ A **defect found while running any case** gets logged with the same severity wor
 
 "100% pass" is meaningless without a denominator. The denominator is: **every `Critical` and `High` priority test case in §5, for the area(s) actually touched since the last gate, plus the full Critical/High regression set below.** `Medium`/`Low` cases are run and logged but a `Medium`/`Low` failure does not, by itself, block a gate — it becomes a tracked bug with an explicit accept/fix decision, the same way the Launch Plan already treats non-Critical bugs.
 
-### Alpha Gate (maps to Launch Plan Gate 70 "Regression passed" + Gate 71 "Accessibility passed")
+### Alpha entry (added 2026-12-09, founder decision D2)
+
+Before invited Alpha testers enter real data, all must be true:
+
+1. **Phase 1 Engineering Confidence is accepted** (Launch Plan workbook, Punch List Bundles B14: PA-97 to PA-102, PA-105, PA-47, PA-49, PA-59, PA-76, PA-94, PA-95), including demonstrated database recovery, private-file recovery and account-deletion retry (PA-98).
+2. **Alpha readiness items are done** (bundle B15): PA-82, and founder decisions on PA-96 (D8) and PA-38.
+3. **A dated critical-journey pass** on staging (Launch Plan task 23): sign-up and account setup, password reset, add pet, daily check-in, catch-up, invite co-owner, sitter sit, scan record, vet report, delete account.
+4. **No affected functionality is exposed with a confirmed material security or data-integrity defect** (PA-100). Functionality excluded from Alpha must be documented, and the exclusion must be enforceable.
+
+### PWA Go/No-Go gate (maps to Launch Plan Gate 70 "Regression passed" + Gate 71 "Accessibility passed")
+
+*Renamed 2026-12-09 (founder decision D2). This section used to be called "Alpha Gate", but Gates 70 and 71 are PWA Go/No-Go gates in the Launch Plan, which come after Alpha. The criteria below are unchanged.*
 
 Required, all must be true:
 
-1. **CI is green and required, not advisory.** The `frontend`, `edge-functions`, and `e2e` jobs in `.github/workflows/ci.yml` all pass on the commit being promoted, and `e2e` is a **required** branch-protection check — not `continue-on-error`. (Today it is still advisory, per spec 0055's trial period through 2026-09-03 — flipping this is now part of the Alpha Exit Criteria itself, not a separate decision. See Open Questions in the spec.)
+1. **CI is green and required, not advisory.** The `frontend`, `edge-functions`, and `e2e` jobs in `.github/workflows/ci.yml` all pass on the commit being promoted, and `e2e` is a **required** branch-protection check — not `continue-on-error`. (Today it is still advisory, per spec 0055's trial period through 2026-09-03 — flipping this is now part of these PWA Go/No-Go criteria itself, not a separate decision; Phase 1 (PA-49) aims to do it earlier. See Open Questions in the spec.)
 2. **Every `Critical` and `High` case in §5 passes** — automated cases via the CI run above; `[Manual]` cases via a dated, signed-off manual pass (recorded in this doc's revision note, §6) completed no more than 7 days before the gate date.
 3. **Accessibility pass clean** (§4) on every `Critical`/`High` page.
 4. **Zero open Critical bugs**, matching Launch Plan Gate 69.
@@ -54,7 +65,7 @@ Everything in Beta, plus:
 
 **Definition:** two layers, both required, neither optional:
 
-- **Continuous (every PR/push to `main`):** the existing CI pipeline — `lint`, `typecheck`, `test` (Vitest unit tests), `build`, `edge-functions` (Deno integration tests), and `e2e` (Playwright, currently ~48 tests across 19 spec files). This is regression testing in the literal sense — it's what catches a change breaking something that used to work — and it already runs on every PR. Its only gap today is that `e2e` doesn't block a merge if it fails (§2.1 closes that gap as part of the Alpha gate).
+- **Continuous (every PR/push to `main`):** the existing CI pipeline — `lint`, `typecheck`, `test` (Vitest unit tests), `build`, `edge-functions` (Deno integration tests), and `e2e` (Playwright, currently ~48 tests across 19 spec files). This is regression testing in the literal sense — it's what catches a change breaking something that used to work — and it already runs on every PR. Its only gap today is that `e2e` doesn't block a merge if it fails (§2 closes that gap as part of the PWA Go/No-Go gate; Phase 1, PA-49, aims to do it before Alpha).
 - **Full manual smoke pass (before every gate transition):** every `[Manual]` `Critical`/`High` case in §5, run fresh, by a human, on the actual build being promoted — not inferred from "it worked last time." This is what catches the ~60% of the app (see §5's coverage summary) that CI cannot see today.
 
 A regression pass is **not** "run the whole app and see if anything looks wrong." It is running the specific, named cases in §5 — that's the entire reason this document exists (Launch Plan Task 22's own note: *"a pass rate against zero defined tests is not a pass rate"*).
@@ -520,7 +531,7 @@ A one-page checklist run against every `Critical`/`High` page before the Accessi
 
 ## 7. Performance Testing (placeholder — Launch Plan Task 26)
 
-**Not built as of this spec.** Task 26 is Medium priority and explicitly non-blocking for the PWA/Alpha gate in the Launch Plan today, so this document does not invent a requirement that doesn't exist yet. Placeholder for when it's picked up:
+**Not built as of this spec.** Task 26 is Medium priority and explicitly non-blocking for the PWA Go/No-Go gate in the Launch Plan today, so this document does not invent a requirement that doesn't exist yet. Placeholder for when it's picked up:
 
 - **Recommended approach (not yet decided/built):** Lighthouse CI as a new GitHub Actions job, with budgets on page-load performance for the highest-traffic pages (Home, Daily Check-In, Login) — flagged here so a future spec doesn't have to re-derive the option from scratch.
 - **Becomes required, not placeholder, before:** the Release/App Store gate (§2.8) — native-wrapper performance (Capacitor) has a materially different risk profile than PWA web performance, so this should be scoped as its own spec once Beta approaches, not folded into this one.
