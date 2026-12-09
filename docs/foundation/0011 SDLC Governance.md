@@ -13,7 +13,7 @@ How a feature moves from idea to release, using Claude Code subagents, with Lynn
 | 2 | Spec | `spec-writer` skill | Spec in `/docs/features`, pushed early so its number is taken | **Lynn approves the spec and any user-facing copy** |
 | 3 | Plan | `planner` agent | Task list, each task NORMAL or PROTECTED | Lynn answers open questions |
 | 4 | Build | `builder` agent | One or more commits per task, on the session's branch | None |
-| 5 | Adversarial review | `code-reviewer` agent | PASS/FAIL with ranked findings | **No merge without PASS on the final commit** |
+| 5 | Independent review | **Codex CLI** (read-only, Lynn's ChatGPT sign-in), checklist from `code-reviewer` | PASS/FAIL with ranked findings, recorded with Claude's accept/reject/defer decision for each | **No merge without PASS on the final commit** |
 | 6 | QA | `qa-tester` agent, then Lynn | Tests, `QA_Test_Plan.md` cases, manual checklist | Lynn tests the real PWA when the checklist asks |
 | 7 | Docs + PR | `doc-updater` skill, then the orchestrator | Doc changes in the same PR | Lynn approves doc changes (per the skill) |
 | 8 | Merge | Claude (NORMAL) or Lynn's OK first (PROTECTED) | Merged PR, branch deleted | See "Merging" |
@@ -63,7 +63,7 @@ These apply to every task, NORMAL or PROTECTED (spec 0091, PA-22). Specs don't n
 
 ## Merging (risk-tiered)
 
-- **NORMAL PR:** Claude merges once CI is green **and** `code-reviewer` returned PASS on the final commit. Lynn doesn't need to look; she still controls the frontend going live through the Cloudflare promotion.
+- **NORMAL PR:** Claude merges once CI is green **and** the independent reviewer (Codex) returned PASS on the final commit. Lynn doesn't need to look; she still controls the frontend going live through the Cloudflare promotion.
 - **PROTECTED PR (any PROTECTED task in it):** Claude stops after the PASS, sends Lynn the access summary, and merges only after her OK. Backend changes don't wait for a Cloudflare promotion, so this is the real last checkpoint.
 - **Any new commit after a PASS needs a new review.**
 - **Only Lynn can override a FAIL**, and the reason goes in the PR description.
@@ -71,9 +71,29 @@ These apply to every task, NORMAL or PROTECTED (spec 0091, PA-22). Specs don't n
 
 ## Review loop
 
-1. Reviewer returns PASS or FAIL.
-2. On FAIL, a fresh `builder` run fixes the findings; then a fresh `code-reviewer` run reviews from scratch.
-3. Maximum two fix rounds. If the same finding survives, stop and ask Lynn.
+**Reviewer (amended 2026-12-09, Lynn):** the independent reviewer is OpenAI Codex CLI, replacing the `code-reviewer` agent at this step. It is not an extra audit. Claude stays responsible for building and first-round testing.
+
+1. **Codex reviews the exact candidate commit,** read-only: `codex review --commit <SHA>` or `codex exec -s read-only -o <findings file>`. It gets the spec path, the commit range ending at that SHA, NORMAL/PROTECTED, and the review checklist in `.claude/agents/code-reviewer.md`. It never gets the builder's summary or reasoning. It checks:
+   - spec compliance
+   - functional correctness
+   - security and authorization
+   - data integrity
+   - regression risk
+   - test coverage and effectiveness
+   - performance
+   - maintainability
+   - unintended scope expansion
+2. **Claude decides on each finding:** accepted (a confirmed defect), rejected, or deferred, with a reason. Deferral follows the triage rule on the Launch Plan's Punch List Bundles tab. Optional improvements are not built automatically.
+3. **Record the review** in the PR description, against the spec, the PR and the reviewed SHA:
+   - the verdict
+   - each finding with its decision and reason
+   - the review round
+4. **Claude fixes the accepted findings** (a fresh `builder` run).
+5. **Codex re-checks material fixes** (security, data integrity, functional) on the new SHA. Any new commit after a PASS needs a new review.
+6. **At most two fix rounds.** A material disagreement that survives goes to Lynn, who decides.
+7. **If Codex can't run** (sign-in expired, usage limit, outage), stop and tell Lynn. Fall back to the `code-reviewer` agent only with her OK for that PR.
+
+Lynn's merge approvals don't change.
 
 ## Databases and environments
 
@@ -96,7 +116,7 @@ These apply to every task, NORMAL or PROTECTED (spec 0091, PA-22). Specs don't n
 ## Definition of done
 
 - Every acceptance criterion in the spec is met and covered by a test (or a `[Manual]` case in `QA_Test_Plan.md` with a reason).
-- `code-reviewer` PASS on the final commit; CI green.
+- Independent reviewer (Codex) PASS on the final commit, with every finding's decision recorded; CI green.
 - QA PASS; Lynn's manual checklist done where it has items.
 - `design-system-check` run on every changed `.jsx` file, findings fixed or reported.
 - New test cases added to `docs/testing/QA_Test_Plan.md` in the same PR.

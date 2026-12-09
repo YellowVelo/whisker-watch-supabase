@@ -5,7 +5,7 @@ argument-hint: <path to approved spec, e.g. docs/features/0079_Example_Specifica
 
 Run the governed SDLC loop for the spec at: $ARGUMENTS
 
-Follow `docs/foundation/0011 SDLC Governance.md` and `CLAUDE.md`. You are the orchestrator: subagents can't start other subagents, so you call each one yourself. Never review code yourself in place of `code-reviewer`, and never skip it.
+Follow `docs/foundation/0011 SDLC Governance.md` and `CLAUDE.md`. You are the orchestrator: subagents can't start other subagents, so you call each one yourself. Never review code yourself in place of the independent reviewer, and never skip it. Since 2026-12-09 the reviewer is **Codex CLI**, run read-only (see `0011` → Review loop); the `code-reviewer` agent is only the fallback, used with Lynn's OK.
 
 1. **Check the spec.** It exists, its Status line says Approved, its acceptance criteria are testable, and any user-facing copy is marked approved by Lynn. Make sure the spec file is already pushed on this branch (so its number is visibly taken). If anything is missing, stop and tell Lynn what, in plain language.
 
@@ -15,17 +15,17 @@ Follow `docs/foundation/0011 SDLC Governance.md` and `CLAUDE.md`. You are the or
    a. Note the current commit as the task's base (`git rev-parse HEAD`).
    b. Call `builder` with only that task, the spec path, and the base commit.
    c. If the task changed any `.jsx` file, run the `design-system-check` skill on those files. Treat its findings like reviewer findings for step 3e.
-   d. Call a fresh `code-reviewer` with only: the spec path, the commit range `<base>..HEAD`, and NORMAL/PROTECTED. Do **not** pass the builder's summary or reasoning.
-   e. On FAIL, call a fresh `builder` with only the findings and the spec, then a fresh `code-reviewer` from scratch on the task's full range. At most two fix rounds; if the same finding survives, stop and ask Lynn.
+   d. Run Codex read-only on the exact SHA (`codex review --commit <SHA>` or `codex exec -s read-only -o <file>`). Give it only the spec path, the commit range `<base>..<SHA>`, NORMAL/PROTECTED, and the checklist in `.claude/agents/code-reviewer.md`. Do **not** pass the builder's summary or reasoning.
+   e. Decide on each finding: accepted, rejected or deferred (triage rule), with a reason, and record it against the spec, PR and SHA. Call a fresh `builder` with only the accepted findings and the spec, then have Codex re-check material fixes (security, data integrity, functional) on the new SHA. At most two fix rounds; a material disagreement that survives goes to Lynn.
    f. Keep each PROTECTED task's Access summary for step 8.
 
 4. **QA.** Call `qa-tester` with the spec, the full branch range, and every reviewer Unverified list. If it reports a bug, go back to step 3 for the affected task.
 
-5. **Final review.** QA and fixes added commits, so call a fresh `code-reviewer` on the whole branch range against the spec. The merge needs this PASS on the final commit.
+5. **Final review.** QA and fixes added commits, so run Codex on the whole branch range at the final SHA against the spec. The merge needs this PASS on the final commit.
 
 6. **Docs.** Run the `doc-updater` skill (it proposes; Lynn approves) and commit the approved changes, including the spec's Status line. Any commit here that touches more than docs needs another review.
 
-7. **PR.** Push the branch and open the PR. Its description links the spec and lists, per task: NORMAL/PROTECTED, reviewer verdict and rounds, QA result, open Unverified items. Wait for CI.
+7. **PR.** Push the branch and open the PR. Its description links the spec and lists, per task: NORMAL/PROTECTED, the Codex verdict and rounds with the reviewed SHA and each finding's decision, QA result, open Unverified items. Wait for CI.
 
 8. **Merge.**
    - **All tasks NORMAL:** once CI is green and step 5 passed, merge, then delete the branch (local + remote) and worktree.
