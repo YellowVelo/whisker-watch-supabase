@@ -43,6 +43,9 @@ dist-ssr
 # once dev/staging/prod are separate projects)
 supabase/.temp
 
+# CI evidence records (spec 0093), written by scripts/evidence/make-record.mjs
+/ci-evidence
+
 # Playwright
 /e2e/.auth
 /test-results

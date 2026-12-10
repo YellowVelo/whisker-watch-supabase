@@ -23,13 +23,37 @@ jobs:
           cache: npm
 
       - run: npm ci
+        id: install
       - run: npm run lint
+        id: lint
       # Re-enabled 2026-08-04 (spec 0044): the 308 pre-existing errors that
       # blocked this since 2026-07-21 are fixed. See
       # docs/features/0044_Typecheck_Cleanup_And_CI_Gate_Specification_v1.md.
       - run: npm run typecheck
-      - run: npm run test
+        id: typecheck
+      - run: npm run test -- --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/ci-reports/vitest.json"
+        id: unit_tests
       - run: npm run build
+        id: build
+
+      # Spec 0093 (FR10, FR11): names and counts only. The raw reports stay in
+      # $RUNNER_TEMP and are never uploaded. Neither step can fail the job.
+      - name: Write evidence record
+        if: always()
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          JOB_STATUS: ${{ job.status }}
+          STEPS_JSON: ${{ toJSON(steps) }}
+        run: node scripts/evidence/make-record.mjs frontend
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: evidence-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: ci-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 90
 
   # Spec 0093 (PA-97): the backend tests run against a throwaway Supabase built
   # on this runner from this commit alone (every migration on an empty
@@ -71,6 +95,7 @@ jobs:
       # typing mistakes only. The hourly "do all functions start" check
       # (function-health.yml) stays the runtime safety net.
       - name: Type-check Edge Functions (deno check)
+        id: typecheck_functions
         run: |
           deno check --node-modules-dir=none \
             supabase/functions/*/index.ts \
@@ -82,6 +107,7 @@ jobs:
         run: node scripts/ci-backend/replay.mjs build "$WORKDIR"
 
       - name: Every function starts
+        id: functions_start
         run: bash scripts/check-functions-start.sh "$PROJECT_URL"
 
       - name: Seed what the tests expect
@@ -91,18 +117,22 @@ jobs:
       # The test file lists live in scripts/ci-backend/run-tests.mjs. Once
       # seeding worked, one failing group doesn't hide the results of the rest.
       - name: Backend tests
+        id: backend_tests
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
-        run: node scripts/ci-backend/run-tests.mjs backend --env-file="$WORKDIR/test.env"
+        run: node scripts/ci-backend/run-tests.mjs backend --env-file="$WORKDIR/test.env" --junit-path="$RUNNER_TEMP/ci-reports/backend.xml"
 
       - name: Code checks
+        id: code_checks
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
-        run: node scripts/ci-backend/run-tests.mjs code
+        run: node scripts/ci-backend/run-tests.mjs code --junit-path="$RUNNER_TEMP/ci-reports/code.xml"
 
       - name: Unit tests
+        id: unit_tests
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
-        run: node scripts/ci-backend/run-tests.mjs unit
+        run: node scripts/ci-backend/run-tests.mjs unit --junit-path="$RUNNER_TEMP/ci-reports/unit.xml"
 
       - name: No email was sent
+        id: no_email
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
         run: node scripts/ci-backend/seed.mjs check "$WORKDIR"
 
@@ -112,6 +142,7 @@ jobs:
       # to that list is PROTECTED work). Auth settings can't be seen this way;
       # env-diff R6 covers them on the hosted projects.
       - name: Security scanner
+        id: scanner
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
         run: node scripts/ci-backend/scan.mjs
 
@@ -119,6 +150,7 @@ jobs:
       # list, Auth dashboard). A pass here says nothing about this commit's
       # migrations or functions. The only step that gets hosted keys.
       - name: Dev settings check, not candidate proof
+        id: dev_check
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_DEV_URL }}
@@ -126,11 +158,30 @@ jobs:
           # names as actually created.
           SUPABASE_ANON_KEY: ${{ secrets.sb_publishable }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.sb_secret }}
-        run: node scripts/ci-backend/run-tests.mjs dev
+        run: node scripts/ci-backend/run-tests.mjs dev --junit-path="$RUNNER_TEMP/ci-reports/dev.xml"
 
       - name: Destroy the throwaway backend
         if: ${{ always() && steps.build.outcome != 'skipped' }}
         run: node scripts/ci-backend/replay.mjs stop "$WORKDIR"
+
+      # Spec 0093 (FR10, FR11): names and counts only. The raw reports stay in
+      # $RUNNER_TEMP and are never uploaded. Neither step can fail the job.
+      - name: Write evidence record
+        if: always()
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          JOB_STATUS: ${{ job.status }}
+          STEPS_JSON: ${{ toJSON(steps) }}
+        run: node scripts/evidence/make-record.mjs edge-functions
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: evidence-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: ci-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 90
 
   e2e:
     runs-on: ubuntu-latest
@@ -202,6 +253,7 @@ jobs:
       # same Playwright version npm installs. Fail fast, before npm ci, if
       # the image tag above and package-lock.json disagree.
       - name: Check Playwright container matches package-lock.json
+        id: playwright_version
         run: |
           image_version=$(grep -oE 'image: mcr\.microsoft\.com/playwright:v[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/ci.yml | sed -E 's/.*:v//')
           lock_version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")
@@ -222,7 +274,9 @@ jobs:
           cache: npm
 
       - run: npm ci
-      - run: npx playwright test
+        id: install
+      - run: PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/ci-reports/e2e.json" npx playwright test --reporter=list,json
+        id: e2e
 
       # Spec 0092 (FR4, AC6): keep a screenshot of each failure for 14
       # days. Nothing else: this repo is public, so anyone on GitHub can
@@ -245,3 +299,22 @@ jobs:
           path: test-results/**/*.png
           if-no-files-found: ignore
           retention-days: 14
+
+      # Spec 0093 (FR10, FR11): names and counts only. The raw reports stay in
+      # $RUNNER_TEMP and are never uploaded. Neither step can fail the job.
+      - name: Write evidence record
+        if: always()
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          JOB_STATUS: ${{ job.status }}
+          STEPS_JSON: ${{ toJSON(steps) }}
+        run: node scripts/evidence/make-record.mjs e2e
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: evidence-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: ci-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 90

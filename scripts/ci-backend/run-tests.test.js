@@ -76,7 +76,11 @@ describe('the edge-functions CI job (AC4, AC5, AC6)', () => {
       expect(i).toBeGreaterThan(order[2]);
       expect(steps[i]).toContain("if: ${{ !cancelled() && steps.seed.outcome == 'success' }}");
     }
-    expect(job).not.toContain('continue-on-error');
+    // Only the evidence upload may be ignored; no check or test ever is.
+    expect(job.slice(0, job.indexOf('\n    steps:'))).not.toContain('continue-on-error');
+    const ignored = steps.filter((s) => s.includes('continue-on-error'));
+    expect(ignored).toHaveLength(1);
+    expect(ignored[0]).toMatch(/^uses: actions\/upload-artifact@v4\n/);
   });
 
   it('always destroys the backend it built', () => {
