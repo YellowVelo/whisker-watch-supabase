@@ -1,0 +1,333 @@
+// Spec 0094 (FR1, FR3, FR6; AC1, AC3): runs the real scripts/restore-test.sh
+// against stand-in psql, pg_restore, gpg and aws. Every stand-in is noisy with
+// fake private data on every call, as the real tools can be; none of it may
+// reach the log. No database, R2 or network.
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const slashes = (p) => p.replace(/\\/g, '/');
+const SCRIPT = slashes(path.resolve(HERE, '../restore-test.sh'));
+
+// On Windows a plain "bash" can be WSL's; use the one that comes with Git.
+const BASH =
+  process.platform === 'win32'
+    ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../..', 'bin/bash.exe')
+    : 'bash';
+
+const REF = 'scratchref123';
+const DB_URL = `postgresql://postgres.${REF}:hunter2@db.example.invalid:5432/postgres`;
+const BACKUP = 'backups/whisker-watch-20261209-080000.dump.gpg';
+const LEAKS = [
+  'owner.leak@example.com',
+  'Secret Pet',
+  '3f2a1111-account/leaked-photo.jpg',
+  'hunter2',
+  'postgresql://',
+  'db.example.invalid',
+  'passphrase-xyz',
+  REF,
+];
+const NOISE = [
+  `NOTICE: row (owner.leak@example.com, Secret Pet) from ${DB_URL}`,
+  'download: s3://bucket/uploads/3f2a1111-account/leaked-photo.jpg passphrase-xyz',
+].join('\n');
+
+const TOC = [
+  '; Archive created at 2026-12-09',
+  '4001; 0 100 TABLE DATA auth users supabase_auth_admin',
+  '4002; 0 101 TABLE DATA auth identities supabase_auth_admin',
+  '4003; 0 102 TABLE DATA auth audit_log_entries supabase_auth_admin',
+  '4004; 0 103 TABLE DATA auth schema_migrations supabase_auth_admin',
+  '4005; 0 104 TABLE DATA public profiles postgres',
+  '4006; 0 105 TABLE DATA public food_logs postgres',
+  '4007; 0 106 TABLE DATA public pets postgres',
+].join('\n');
+
+const FUNCTION_DEF = [
+  'CREATE OR REPLACE FUNCTION public.handle_new_user()',
+  ' RETURNS trigger',
+  ' LANGUAGE plpgsql',
+  ' SECURITY DEFINER',
+  " SET search_path TO 'public'",
+  'AS $function$ begin /* the version the migrations left */ return new; end; $function$',
+].join('\n');
+
+// One stand-in, installed under all four names.
+const STUB = `#!/usr/bin/env bash
+tool="\${0##*/}"
+args=$(printf '%s ' "$@" | tr '\\n' ' ')
+printf '%s %s\\n' "$tool" "$args" >>"$STUB_DIR/calls.log"
+
+if [ "$tool" = "\${FAIL_TOOL:-}" ] && [[ "$args" == *"\${FAIL_MATCH:-}"* ]]; then
+  cat "$STUB_DIR/noise"
+  cat "$STUB_DIR/noise" "$STUB_DIR/fail-stderr" >&2
+  exit "\${FAIL_CODE:-1}"
+fi
+
+cat "$STUB_DIR/noise" >&2
+last="\${!#}"
+case "$tool" in
+  aws)
+    if [ "$1" = s3api ]; then echo "$STUB_KEY"; else cat "$STUB_DIR/noise"; : >"$4"; fi ;;
+  gpg)
+    cat "$STUB_DIR/noise"
+    while [ $# -gt 0 ]; do [ "$1" = --output ] && : >"$2"; shift; done ;;
+  pg_restore)
+    if [ "$1" = -l ]; then cat "$STUB_DIR/toc"; else cat "$STUB_DIR/noise"; fi ;;
+  psql)
+    case "$args" in
+      *pg_get_functiondef*) cat "$STUB_DIR/function-def" ;;
+      *"SELECT count(*)"*) echo 3 ;;
+      *handle_new_user.sql*) cp "$last" "$STUB_DIR/reapplied.sql"; cat "$STUB_DIR/noise" ;;
+      *) cat "$STUB_DIR/noise" ;;
+    esac ;;
+esac
+exit 0
+`;
+
+const made = [];
+afterEach(() => {
+  while (made.length) fs.rmSync(made.pop(), { recursive: true, force: true });
+});
+
+function runDrill({ env = {}, failStderr = '' } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-test-'));
+  made.push(root);
+  const bin = path.join(root, 'bin');
+  const migrations = path.join(root, 'supabase', 'migrations');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(migrations, { recursive: true });
+  for (const tool of ['psql', 'pg_restore', 'gpg', 'aws']) {
+    fs.writeFileSync(path.join(bin, tool), STUB, { mode: 0o755 });
+  }
+  fs.writeFileSync(path.join(bin, 'noise'), `${NOISE}\n`);
+  fs.writeFileSync(path.join(bin, 'toc'), `${TOC}\n`);
+  fs.writeFileSync(path.join(bin, 'function-def'), `${FUNCTION_DEF}\n`);
+  fs.writeFileSync(path.join(bin, 'fail-stderr'), `${failStderr}\n`);
+  fs.writeFileSync(
+    path.join(migrations, '0001_init.sql'),
+    'create table public.profiles (id uuid);\ncreate table public.pets (id uuid);\n',
+  );
+  fs.writeFileSync(path.join(migrations, '0003_real_data_import.sql'), 'select 1;\n');
+  fs.writeFileSync(
+    path.join(migrations, '0064_later.sql'),
+    'create table if not exists public.pet_sits (id uuid);\n',
+  );
+
+  const run = spawnSync(
+    BASH,
+    ['-c', 'PATH="$(cd "$1" && pwd):$PATH" exec bash "$2"', '_', slashes(bin), SCRIPT],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        STUB_DIR: slashes(bin),
+        STUB_KEY: BACKUP,
+        BACKUP_KEY: '',
+        RESTORE_TEST_DB_URL: DB_URL,
+        RESTORE_TEST_ALLOW_TARGET: REF,
+        BACKUP_ENCRYPTION_PASSPHRASE: 'passphrase-xyz',
+        AWS_ACCESS_KEY_ID: 'key-id',
+        AWS_SECRET_ACCESS_KEY: 'secret-key',
+        R2_ACCOUNT_ID: 'account',
+        R2_BUCKET_NAME: 'bucket',
+        ...env,
+      },
+    },
+  );
+  const read = (name) => {
+    const file = path.join(bin, name);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  };
+  return {
+    status: run.status,
+    log: `${run.stdout}\n${run.stderr}`,
+    stderr: run.stderr,
+    calls: read('calls.log').split('\n').filter(Boolean),
+    reapplied: read('reapplied.sql'),
+  };
+}
+
+function expectNoLeaks(log) {
+  for (const secret of LEAKS) expect(log).not.toContain(secret);
+}
+
+const timeout = 60_000;
+
+describe('restore drill: a passing run', () => {
+  it('logs the backup name and date, counts, and nothing a tool printed', () => {
+    const drill = runDrill();
+    expect(drill.stderr).toBe('');
+    expect(drill.status).toBe(0);
+    expect(drill.log).toContain('Backup file: whisker-watch-20261209-080000.dump.gpg\n');
+    expect(drill.log).toContain('Backup date: 2026-12-09 (UTC)\n');
+    expect(drill.log).toContain('public.pets: 3 rows');
+    expect(drill.log).toContain('== Restore test complete ==');
+    expect(drill.log).not.toContain('backups/');
+    expectNoLeaks(drill.log);
+  }, timeout);
+
+  it('does the steps in an order that keeps the restore faithful', () => {
+    const { calls, reapplied, status } = runDrill();
+    expect(status).toBe(0);
+    const at = (text) => {
+      const index = calls.findIndex((c) => c.includes(text));
+      expect(index, `no call containing ${text}`).toBeGreaterThanOrEqual(0);
+      return index;
+    };
+    const order = [
+      at('restore/reset-public.sql'),
+      at('DELETE FROM auth.'),
+      at('-f supabase/migrations/0001_init.sql'),
+      at('-f supabase/migrations/0064_later.sql'),
+      at('cron.unschedule'),
+      at('pg_get_functiondef'),
+      at('RETURN NEW;'),
+      at('pg_restore --data-only'),
+      at('handle_new_user.sql'),
+      at('SELECT count(*)'),
+    ];
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(calls.some((c) => c.includes('0003_real_data_import'))).toBe(false);
+    // The definition saved from the database is what goes back, not a copy
+    // written into the script.
+    expect(reapplied.replace(/\r/g, '')).toBe(`${FUNCTION_DEF}\n;\n`);
+    expect(calls.join('\n')).not.toContain('INSERT INTO public.profiles');
+  }, timeout);
+
+  it('empties every auth table in the backup, newest first, but not its migrations', () => {
+    const { calls } = runDrill();
+    const emptying = calls.find((c) => c.includes('DELETE FROM auth.'));
+    expect([...emptying.matchAll(/DELETE FROM auth\.(\w+);/g)].map((m) => m[1])).toEqual([
+      'audit_log_entries',
+      'identities',
+      'users',
+    ]);
+  }, timeout);
+
+  it('does not print a backup name it does not recognise', () => {
+    const drill = runDrill({ env: { BACKUP_KEY: 'uploads/3f2a1111-account/leaked-photo.jpg' } });
+    expect(drill.log).toContain('Backup file: name not recognised, so not shown');
+    expectNoLeaks(drill.log);
+  }, timeout);
+});
+
+describe('restore drill: failures show only step, exit code, class and table', () => {
+  const dbError = [
+    'DETAIL:  Key (email)=(owner.leak@example.com) already exists.',
+    'CONTEXT:  COPY pets, line 1: "Secret Pet 3f2a1111-account/leaked-photo.jpg"',
+  ];
+
+  it.each([
+    [
+      'listing backups',
+      { FAIL_TOOL: 'aws', FAIL_MATCH: 'list-objects-v2', FAIL_CODE: '254' },
+      `An error occurred (AccessDenied) when calling the ListObjectsV2 operation: ${BACKUP}`,
+      ['step="Finding latest backup" exit=254 class=aws_AccessDenied table=none'],
+    ],
+    [
+      'downloading',
+      { FAIL_TOOL: 'aws', FAIL_MATCH: 's3 cp' },
+      `fatal error: Could not connect to the endpoint URL: "${DB_URL}"`,
+      ['step="Downloading" exit=1 class=connection_failed table=none'],
+    ],
+    [
+      'decrypting',
+      { FAIL_TOOL: 'gpg', FAIL_CODE: '2' },
+      'gpg: decryption failed: Bad session key passphrase-xyz',
+      ['step="Decrypting" exit=2 class=decryption_failed table=none'],
+    ],
+    [
+      'reading the backup list',
+      { FAIL_TOOL: 'pg_restore', FAIL_MATCH: '-l' },
+      'pg_restore: error: input file does not appear to be a valid archive: Secret Pet',
+      ['step="Building restore list" exit=1 class=unclassified table=none'],
+    ],
+    [
+      'connecting',
+      { FAIL_TOOL: 'psql', FAIL_MATCH: 'reset-public.sql', FAIL_CODE: '2' },
+      'psql: error: connection to server at "db.example.invalid" (10.0.0.1), port 5432 failed: FATAL:  password authentication failed for user "hunter2"',
+      ['step="Resetting public schema" exit=2 class=authentication_failed table=none'],
+    ],
+    [
+      'a migration',
+      { FAIL_TOOL: 'psql', FAIL_MATCH: '0064_later.sql', FAIL_CODE: '3' },
+      [
+        'psql:supabase/migrations/0064_later.sql:3: ERROR:  23505: duplicate key value violates unique constraint "pets_pkey" on table "pets"',
+        ...dbError,
+        'LINE 1: insert into public.pets values (\'Secret Pet\')',
+      ].join('\n'),
+      ['step="Applying 0064_later.sql" exit=3 class=SQLSTATE_23505 table=pets'],
+    ],
+    [
+      'loading the data',
+      { FAIL_TOOL: 'pg_restore', FAIL_MATCH: '--data-only' },
+      [
+        'pg_restore: error: COPY failed for table "pet_sits": ERROR:  new row for relation "pet_sits" violates check constraint "pet_sits_dates_sane"',
+        ...dbError,
+        'pg_restore: error: could not execute query: ERROR:  insert or update on table "pets" violates foreign key constraint "pets_created_by_fkey"',
+        ...dbError,
+        'pg_restore: warning: errors ignored on restore: 2',
+      ].join('\n'),
+      [
+        'step="Restoring data" exit=1 class=check_violation table=pet_sits',
+        'step="Restoring data" exit=1 class=foreign_key_violation table=pets',
+      ],
+    ],
+    [
+      'a table name that is not ours',
+      { FAIL_TOOL: 'psql', FAIL_MATCH: 'SELECT count(*)', FAIL_CODE: '1' },
+      'ERROR:  42P01: relation "public.secretpet" does not exist',
+      ['step="Counting profiles" exit=1 class=SQLSTATE_42P01 table=none'],
+    ],
+  ])('%s', (_label, env, failStderr, expected) => {
+    const drill = runDrill({ env, failStderr });
+    expect(drill.status).toBe(Number(env.FAIL_CODE ?? 1));
+    expect(drill.stderr.trim().split(/\r?\n/)).toEqual(expected.map((line) => `FAILED: ${line}`));
+    expect(drill.log).not.toContain('Restore test complete');
+    expect(drill.log).not.toContain('secretpet');
+    expect(drill.log).not.toContain('_pkey');
+    expectNoLeaks(drill.log);
+  }, timeout);
+});
+
+describe('restore drill: target guard', () => {
+  it.each([
+    ['another database', { RESTORE_TEST_ALLOW_TARGET: 'otherref' }, 'does not reference the expected scratch project'],
+    ['no allowed target', { RESTORE_TEST_ALLOW_TARGET: '' }, 'RESTORE_TEST_ALLOW_TARGET is not set'],
+  ])('refuses %s before running any tool', (_label, env, message) => {
+    const drill = runDrill({ env });
+    expect(drill.status).toBe(1);
+    expect(drill.stderr).toContain(message);
+    expect(drill.calls).toEqual([]);
+    expect(drill.log).not.toContain('otherref');
+    expectNoLeaks(drill.log);
+  }, timeout);
+});
+
+describe('restore drill: files', () => {
+  it("gives the emptied public schema a new project's default permissions back", () => {
+    const sql = fs.readFileSync(path.join(HERE, 'reset-public.sql'), 'utf8');
+    for (const kind of ['tables', 'functions', 'sequences']) {
+      expect(sql).toMatch(
+        new RegExp(
+          `in schema public\\s+grant all on ${kind} to postgres, anon, authenticated, service_role;`,
+        ),
+      );
+    }
+    expect(sql).toMatch(/for role postgres\s+grant execute on functions to public;/);
+  });
+
+  it('never calls a tool outside quiet(), and never traces commands', () => {
+    const script = fs.readFileSync(path.resolve(HERE, '../restore-test.sh'), 'utf8');
+    expect(script).not.toMatch(/^\s*(psql|pg_restore|gpg|aws)\s/m);
+    expect(script).not.toMatch(/\$\((psql|pg_restore|gpg|aws)\s/);
+    expect(script).not.toMatch(/^\s*set -[a-z]*x/m);
+  });
+});

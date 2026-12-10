@@ -1,3 +1,5 @@
 # Node scripts must keep LF line endings in the working copy too: a shebang
 # line ending in CRLF ("#!/usr/bin/env node\r") breaks loading them (spec 0091).
 *.mjs text eol=lf
+# Shell scripts run under Git Bash in the unit tests (spec 0094); CRLF breaks them.
+*.sh text eol=lf
