@@ -38,6 +38,9 @@ export const JOBS = {
   'edge-functions': {
     environment: 'throwaway Supabase built from the tested commit',
     backend: true,
+    // ci.yml checks out the candidate itself, so GITHUB_SHA (the merge commit
+    // on a pull request) is not what this job tested.
+    testsCheckout: true,
     checks: [
       { name: 'function type check', step: 'typecheck_functions' },
       { name: 'backend built', step: 'build' },
@@ -178,6 +181,10 @@ export function functionFingerprints(root, revision) {
   return Object.fromEntries(functions);
 }
 
+export function checkedOutCommit(root) {
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+}
+
 // replay.mjs's build step fails unless every migration file was applied, so
 // its success is what makes this list the applied one.
 function appliedMigrations(root, buildOutcome) {
@@ -190,7 +197,10 @@ function appliedMigrations(root, buildOutcome) {
   }
 }
 
-export function makeRecord(job, { env, root, reportDir, now = new Date(), fingerprints = functionFingerprints }) {
+export function makeRecord(
+  job,
+  { env, root, reportDir, now = new Date(), fingerprints = functionFingerprints, headCommit = checkedOutCommit },
+) {
   const spec = JOBS[job];
   if (!spec) throw new Error('unknown job');
 
@@ -202,7 +212,15 @@ export function makeRecord(job, { env, root, reportDir, now = new Date(), finger
   }
   const outcome = (id) => steps[id]?.outcome;
 
-  const testedCommit = isSha(env.GITHUB_SHA) ? env.GITHUB_SHA : NOT_RECORDED;
+  let commit = env.GITHUB_SHA;
+  if (spec.testsCheckout) {
+    try {
+      commit = headCommit(root);
+    } catch {
+      commit = undefined;
+    }
+  }
+  const testedCommit = isSha(commit) ? commit : NOT_RECORDED;
   const attempt = /^[1-9]\d*$/.test(env.GITHUB_RUN_ATTEMPT ?? '') ? Number(env.GITHUB_RUN_ATTEMPT) : NOT_RECORDED;
 
   let functions = NOT_APPLICABLE;

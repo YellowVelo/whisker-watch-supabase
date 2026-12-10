@@ -74,8 +74,12 @@ jobs:
       WORKDIR: ${{ github.workspace }}/../ci-backend
       PROJECT_URL: http://127.0.0.1:54321
     steps:
+      # Without `ref`, a pull request run checks out GitHub's merge of the PR
+      # into main, not the candidate commit (spec 0093, FR3). On push this is
+      # the pushed commit.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - uses: actions/setup-node@v4

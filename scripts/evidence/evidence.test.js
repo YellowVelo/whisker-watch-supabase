@@ -1,12 +1,12 @@
 // Spec 0093 (AC8, FR10-FR13): CI evidence records and the combined file, with
 // made-up inputs.
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { JOBS, functionFingerprints, makeRecord, readReport } from './make-record.mjs';
+import { JOBS, checkedOutCommit, functionFingerprints, makeRecord, readReport } from './make-record.mjs';
 import { combine, readRecords } from './combine.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -44,8 +44,12 @@ const stepsFor = (job, outcome, overrides = {}) =>
     ]),
   );
 
-function record(job, { reportDir = reports('empty', {}), steps, attempt = '1', status = 'success', env = {} } = {}) {
+function record(
+  job,
+  { reportDir = reports('empty', {}), steps, attempt = '1', status = 'success', env = {}, headCommit = () => HEAD } = {},
+) {
   return makeRecord(job, {
+    headCommit,
     root: REPO,
     reportDir,
     now: new Date('2026-12-09T10:00:00Z'),
@@ -88,7 +92,7 @@ describe('evidence record', () => {
     expect(Object.keys(made)).toEqual(FIELDS);
     expect(made).toMatchObject({
       candidateCommit: HEAD,
-      testedCommit: MERGE,
+      testedCommit: HEAD,
       environment: 'throwaway Supabase built from the tested commit',
       attempt: 1,
       date: '2026-12-09T10:00:00.000Z',
@@ -105,6 +109,28 @@ describe('evidence record', () => {
       files: [{ file: 'supabase/functions/sign-up/index.test.ts', passed: 2, failed: 0, skipped: 0 }],
     });
     expect(made.suites.at(-1).proof).toBe('dev check, not candidate proof');
+  });
+
+  it('records the checked-out commit and its fingerprints for edge-functions, not GITHUB_SHA', () => {
+    const revisions = [];
+    const made = makeRecord('edge-functions', {
+      root: REPO,
+      reportDir: reports('empty', {}),
+      env: { CANDIDATE_SHA: HEAD, GITHUB_SHA: MERGE },
+      headCommit: () => HEAD,
+      fingerprints: (_root, revision) => {
+        revisions.push(revision);
+        return {};
+      },
+    });
+    expect(made.testedCommit).toBe(HEAD);
+    expect(revisions).toEqual([HEAD]);
+    for (const job of ['frontend', 'e2e']) expect(record(job).testedCommit).toBe(MERGE);
+  });
+
+  it('reads the checked-out commit from git', () => {
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim();
+    expect(checkedOutCommit(REPO)).toBe(head);
   });
 
   it('records a failing rerun, with counts and nothing from the report text', () => {
@@ -135,6 +161,9 @@ describe('evidence record', () => {
 
   it('records a run it knows nothing about', () => {
     const made = record('edge-functions', {
+      headCommit: () => {
+        throw new Error('not a git checkout');
+      },
       env: { CANDIDATE_SHA: '', GITHUB_SHA: 'main', GITHUB_RUN_ATTEMPT: '', GITHUB_RUN_ID: '', JOB_STATUS: '', STEPS_JSON: '{' },
     });
     expect(made).toMatchObject({
@@ -337,6 +366,19 @@ describe('ci.yml evidence steps (AC8)', () => {
     for (const { step, report } of JOBS[name].suites) {
       expect(withId(step)[0], step).toContain(`$RUNNER_TEMP/ci-reports/${report}`);
     }
+  });
+
+  it('checks out the candidate itself in edge-functions only (FR3)', () => {
+    const checkout = (name) =>
+      jobText(name)
+        .replace(/^\s*#.*\n/gm, '')
+        .split(/\n {6}- /)
+        .filter((step) => step.startsWith('uses: actions/checkout@'));
+    expect(checkout('edge-functions')).toHaveLength(1);
+    expect(checkout('edge-functions')[0]).toMatch(
+      /\n {10}ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}\n/,
+    );
+    for (const name of ['frontend', 'e2e']) expect(checkout(name)[0]).not.toContain('ref:');
   });
 
   it('uploads no raw report', () => {

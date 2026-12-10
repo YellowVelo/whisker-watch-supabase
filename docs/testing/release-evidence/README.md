@@ -9,7 +9,7 @@ Every CI job (`frontend`, `edge-functions`, `e2e`) that starts saves one record,
 | Field | Meaning |
 |---|---|
 | Candidate commit | The pull request's head commit (on `main`, the pushed commit). |
-| Commit tested | What the job checked out. On a pull request this is GitHub's merge of the candidate into `main`. |
+| Commit tested | What the job checked out. `edge-functions` checks out the candidate commit itself. On a pull request, `frontend` and `e2e` check out GitHub's merge of the candidate into `main`. |
 | Environment | `edge-functions`: a throwaway Supabase built from the tested commit. `e2e`: the shared `wysker-watch-dev` backend, **not** the candidate's. The dev settings suite is a dev check, **not** candidate proof. |
 | Suites | Passed, failed and skipped counts, in total and per test file. A test with steps counts each step too. |
 | Attempt | First attempt or rerun. |
