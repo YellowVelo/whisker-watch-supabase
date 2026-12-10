@@ -17,11 +17,14 @@
 //    retired symptom_logs or food_logs tables (spec 0081).
 // 7. generate-vet-report and ask-vet-assistant judge medications with the
 //    shared "is it current?" rule on the caller's calendar (spec 0087).
+// 8. The tests' sign-up rate-limit cleanup deletes nothing on a hosted
+//    project (spec 0093). fetch is stubbed, so still no network.
 //
 // Run: deno test --allow-read --allow-env --node-modules-dir=none supabase/tests/function_hygiene.test.ts
 
 import { assert, assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { GENERIC_ERROR, serverError } from '../functions/_shared/errorReporting.ts';
+import { clearSignupRateLimits, isLocalBackend } from '../functions/_shared/testHelpers.ts';
 
 const FUNCTIONS_DIR = new URL('../functions/', import.meta.url);
 
@@ -203,4 +206,64 @@ Deno.test('ask-vet-assistant loadActiveMedications filters by the shared current
   const body = rest.slice(0, end);
   assert(/select\('[^']*\bend_date\b[^']*'\)/.test(body), 'loadActiveMedications must select end_date');
   assert(/isCurrentItem\(\s*m\s*,\s*todayStr\s*\)/.test(body), 'loadActiveMedications must filter with isCurrentItem(m, todayStr)');
+});
+
+// Runs clearSignupRateLimits() against `url` and returns the requests it made.
+// fetch is replaced, so nothing leaves this computer.
+async function rateLimitCleanupRequests(url: string): Promise<{ method: string; url: URL }[]> {
+  const names = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'];
+  const before = names.map((name) => Deno.env.get(name));
+  const originalFetch = globalThis.fetch;
+  const requests: { method: string; url: URL }[] = [];
+  Deno.env.set('SUPABASE_URL', url);
+  Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', 'not-a-real-key');
+  globalThis.fetch = (input, init) => {
+    const request = new Request(input, init);
+    requests.push({ method: request.method, url: new URL(request.url) });
+    return Promise.resolve(new Response(null, { status: 204 }));
+  };
+  try {
+    await clearSignupRateLimits();
+  } finally {
+    globalThis.fetch = originalFetch;
+    names.forEach((name, i) => {
+      const value = before[i];
+      if (value === undefined) Deno.env.delete(name);
+      else Deno.env.set(name, value);
+    });
+  }
+  return requests;
+}
+
+Deno.test('clearSignupRateLimits deletes nothing on a hosted or look-alike address (spec 0093)', async () => {
+  for (
+    const url of [
+      'https://abcdefghijklmnopqrst.supabase.co',
+      'http://127.0.0.1.example.com:54321',
+      'http://localhost.example.com:54321',
+      'http://notlocalhost:54321',
+      'http://127.0.0.1@example.com',
+      'http://localhost:54321@example.com',
+      'https://example.com/localhost',
+    ]
+  ) {
+    assertEquals(isLocalBackend(url), false, url);
+    assertEquals(await rateLimitCleanupRequests(url), [], url);
+  }
+  assertEquals(isLocalBackend('not a url'), false);
+});
+
+Deno.test('clearSignupRateLimits clears the three sign-up counters on the throwaway backend (spec 0093)', async () => {
+  for (const url of ['http://127.0.0.1:54321', 'http://localhost:54321']) {
+    const requests = await rateLimitCleanupRequests(url);
+    assertEquals(
+      requests.map((r) => [r.method, r.url.origin, r.url.pathname, r.url.searchParams.get('rate_key')]),
+      ['signup', 'beta-signup', 'early-adopter-signup'].map((prefix) => [
+        'DELETE',
+        url,
+        '/rest/v1/rate_limit_hits',
+        `like.${prefix}:%`,
+      ]),
+    );
+  }
 });

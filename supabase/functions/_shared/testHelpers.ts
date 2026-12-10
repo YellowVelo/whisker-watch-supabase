@@ -149,10 +149,24 @@ export async function forgetScratchEmail(email: string): Promise<void> {
   await admin.from('email_suppressions').delete().eq('email', email);
 }
 
+// Is this the throwaway backend on this computer? The whole hostname has to
+// match, so a look-alike such as 127.0.0.1.example.com doesn't count.
+export function isLocalBackend(url: string): boolean {
+  try {
+    const { hostname } = new URL(url);
+    return hostname === '127.0.0.1' || hostname === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
 // The public sign-up functions allow 20 requests an hour per network address,
 // which every test shares. Clears their counters so one test's requests don't
-// count against the next.
+// count against the next. Throwaway backend only: on a hosted project these
+// rows are other people's live abuse protection (and other runs' counters), so
+// nothing is deleted there.
 export async function clearSignupRateLimits(): Promise<void> {
+  if (!isLocalBackend(requireEnv('SUPABASE_URL'))) return;
   for (const prefix of ['signup', 'beta-signup', 'early-adopter-signup']) {
     const { error } = await adminClient().from('rate_limit_hits').delete().like('rate_key', `${prefix}:%`);
     if (error) throw new Error(`rate limit cleanup failed: ${error.message}`);
