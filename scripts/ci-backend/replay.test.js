@@ -1,5 +1,6 @@
 // Spec 0093: unit tests for the migration replay's stage plan and its log
 // filter. No Docker or network.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -97,5 +98,22 @@ describe('summarizeFailure', () => {
   it('treats an unidentified failure in a data stage as data', () => {
     const summary = summarizeFailure('failed to connect', ['0003_real.sql']);
     expect(summary).toBe('Failed migration: not identified\nSQLSTATE: unknown');
+  });
+});
+
+describe('replay.mjs work folder (QA)', () => {
+  // `apply`, not `build`: it shares the guard but never deletes anything, so a
+  // broken guard can't cost the checkout.
+  const repo = fileURLToPath(new URL('../..', import.meta.url));
+  const script = fileURLToPath(new URL('./replay.mjs', import.meta.url));
+
+  it.each([
+    ['the repo itself', '.'],
+    ['a folder inside the repo', 'supabase'],
+    ['a folder holding the repo', '..'],
+  ])('refuses %s', (_label, dir) => {
+    const run = spawnSync(process.execPath, [script, 'apply', dir], { cwd: repo, encoding: 'utf8' });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('outside the repo');
   });
 });

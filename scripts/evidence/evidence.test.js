@@ -344,3 +344,54 @@ describe('ci.yml evidence steps (AC8)', () => {
     expect(paths.sort()).toEqual([...Array(3).fill('ci-evidence/*.json'), 'test-results/**/*.png']);
   });
 });
+
+describe('evidence edge cases (QA)', () => {
+  const cancelled = () =>
+    record('edge-functions', {
+      reportDir: backendReports('qa-cancel', PASSING),
+      steps: {
+        ...stepsFor('edge-functions', 'skipped'),
+        typecheck_functions: { outcome: 'success' },
+        build: { outcome: 'cancelled' },
+      },
+      status: 'cancelled',
+    });
+
+  it('records a run cancelled during the build as cancelled, with no counts', () => {
+    const made = cancelled();
+    expect(made).toMatchObject({ jobResult: 'cancelled', migrationsApplied: 'not recorded' });
+    expect(made.checks.find((c) => c.name === 'backend built').result).toBe('cancelled');
+    for (const suite of made.suites) expect(suite).toMatchObject({ result: 'not run', passed: 'not recorded' });
+    const { text } = combine({ records: [made] });
+    expect(text).toContain('- Job result: cancelled');
+    expect(text).toContain('| backend | candidate | not run | not recorded |');
+  });
+
+  it('never says pass for a candidate that has no record of its own', () => {
+    const unknown = record('frontend', { env: { CANDIDATE_SHA: '' } });
+    const { text } = combine({ records: [unknown, record('edge-functions')], candidate: 'e'.repeat(40) });
+    expect(text).not.toMatch(/\bpass\b/);
+    expect(text.match(/no record for this commit/g)).toHaveLength(Object.keys(JOBS).length);
+  });
+
+  it('ignores other JSON files, and refuses a cut-off record without quoting it', () => {
+    const dir = path.join(temp, 'qa-mixed');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'a.json'), 'null');
+    fs.writeFileSync(path.join(dir, 'b.json'), '{"recordVersion":1,"job":"nonsense"}');
+    fs.writeFileSync(path.join(dir, 'c.json'), JSON.stringify(cancelled()));
+    expect(readRecords(dir)).toHaveLength(1);
+
+    fs.writeFileSync(path.join(dir, 'd.json'), `{"note":"${SECRET}`);
+    const out = path.join(temp, 'qa-cut.md');
+    const run = spawnSync(
+      process.execPath,
+      [path.join(REPO, 'scripts/evidence/combine.mjs'), '--records', dir, '--out', out],
+      { encoding: 'utf8' },
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('could not be parsed');
+    expect(run.stderr).not.toContain('hunter2');
+    expect(fs.existsSync(out)).toBe(false);
+  });
+});

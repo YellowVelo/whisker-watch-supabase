@@ -238,3 +238,49 @@ describe('record-release', () => {
     expect(() => checkCheckout(COMMIT, { git: git() })).not.toThrow();
   });
 });
+
+describe('dev state edge cases (QA)', () => {
+  it('flags a function that the recorded release does not hold', () => {
+    const release = recorded();
+    delete release.functions['delete-pet'];
+    expect(compareDev(onMain(), onDev(), release).problems).toEqual(['function delete-pet: not in the recorded release']);
+  });
+
+  it('exits 2 and removes its temporary folder when the network drops partway', async () => {
+    let workdir;
+    const run = async (args) => {
+      workdir = args[args.indexOf('--workdir') + 1];
+      if (args[0] === 'functions') throw new Error('network error');
+      return args[0] === 'db' ? JSON.stringify({ rows: [{ version: '0001', name: 'initial' }] }) : '';
+    };
+    const { code, text } = await report({ main: onMain, release: recorded, fetch: () => fetchDev({ run }) });
+    expect(code).toBe(2);
+    expect(text).toContain('COULD NOT CHECK');
+    expect(text).not.toContain('MATCHES');
+    expect(fs.existsSync(workdir)).toBe(false);
+  });
+
+  it('records nothing when dev cannot be reached', async () => {
+    const file = path.join(dir, 'dev-release.json');
+    const { code, text } = await recordRelease({
+      main: onMain,
+      check: () => {},
+      file,
+      fetch: async () => {
+        throw new Error('failed: postgresql://postgres:hunter2@db.example.com:5432/postgres');
+      },
+    });
+    expect(code).toBe(1);
+    expect(text).not.toContain('hunter2');
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('refuses a main with two migrations of the same number', () => {
+    const git = (_root, args) => {
+      if (args[0] === 'rev-parse') return COMMIT;
+      if (args[0] === 'ls-tree') return 'supabase/migrations/0001_one.sql\nsupabase/migrations/0001_two.sql';
+      return '';
+    };
+    expect(() => readMain({ git, fingerprints: () => onMain().functions })).toThrow(/repeated migration/);
+  });
+});
