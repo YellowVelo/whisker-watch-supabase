@@ -275,6 +275,20 @@ Exit codes: `0` clean, `1` differences or a broken rule, `2` a project couldn't 
 
 `supabase/tests/function_permissions.test.ts` checks every function's group on dev in CI. When you add a function, add it to that file's lists and to the right group in migration `0059`'s pattern.
 
+**When unmerged changes may go on dev (spec 0093).** Only for browser tests or Lynn's phone testing. Never to get CI to pass: CI tests the commit's own backend. Before pushing, run `supabase migration list` (stop if another session's unmerged migration is there), write the reverse change (for a migration, SQL that undoes it) and commit it on the same branch, outside `supabase/migrations/`. If the work is dropped, put dev back before the branch is deleted.
+
+**Does dev match `main`? (spec 0093).** Run `node scripts/dev-state/report.mjs`. It's read-only (its own temp link folder). It compares dev's applied migrations with the migration files on `origin/main`, and each deployed function's version, fingerprint and `verify_jwt` with the last recorded release in `docs/testing/release-evidence/dev-release.json`. Exit codes: `0` matches, `1` doesn't match, `2` couldn't check, `3` bad option, `4` no release recorded (never counts as a match). It doesn't see hand edits to the database, secrets or dashboard settings.
+
+**Record a release to dev.** After deploying to dev from `main`, from a clean checkout of the latest `origin/main`: deploy every function (`supabase functions deploy --project-ref rebvizgpchpzjpoohjrd`), run `bash scripts/check-functions-start.sh https://rebvizgpchpzjpoohjrd.supabase.co`, then `node scripts/dev-state/record-release.mjs` and commit the file it writes in the next pull request. It refuses if the checkout isn't `main`'s code, the tree isn't clean, or dev's migrations or function list differ from `main`'s. It can't tell which code a deployed function came from, so never run it without the deploy just before.
+
+**Put dev back.** Run the report, then fix what it lists:
+
+1. **A migration on dev that isn't on `main`:** check it isn't another open branch's work. Link a temporary folder to dev (`mkdir -p <temp>/supabase`, an empty `<temp>/supabase/config.toml`, `supabase link --project-ref rebvizgpchpzjpoohjrd --workdir <temp>`), run its reverse SQL (`supabase db query --linked -f <reverse.sql> --workdir <temp>`), then `supabase migration repair --status reverted <number> --linked --workdir <temp>`. With no reverse change written, stop and ask Lynn.
+2. **A migration on `main` that isn't on dev:** from the `main` checkout, `supabase db push` to dev (see "Migration history intentionally diverges" below before using `--include-all`).
+3. **An extra function:** if it came from dropped work, `supabase functions delete <name> --project-ref rebvizgpchpzjpoohjrd`.
+4. **A missing or changed function:** do "Record a release to dev" above.
+5. Run the report again; it must exit 0.
+
 **Supabase Auth → Redirect URLs (dashboard, not in the repo)** (added 2026-11-21, spec 0074). Supabase only sends people back to addresses on each project's Authentication → URL Configuration → Redirect URLs list. Anything missing silently falls back to the Site URL (Home), with no error anywhere. On 2026-11-21, prod's list was found missing `/reset-password` (most likely dropped when it was rewritten on 2026-07-26, spec 0021), so reset links landed signed in on Home instead of Set New Password. Every project must list every address below, on its own app domain:
 
 | Address | Used by |
