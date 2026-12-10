@@ -22,6 +22,11 @@
 # SUPABASE_STORAGE_S3_SECRET_ACCESS_KEY, SUPABASE_STORAGE_S3_ENDPOINT,
 # R2_ACCOUNT_ID, R2_STORAGE_ACCESS_KEY_ID, R2_STORAGE_SECRET_ACCESS_KEY,
 # R2_STORAGE_BUCKET_NAME
+#
+# The repo is public, so this log is too (spec 0094, FR1): it must never
+# show a file path, account ID, file name or object key, including when
+# something fails. Every command that handles those runs through quietly(),
+# which keeps its output out of the log. Keep any new one inside it.
 set -euo pipefail
 
 R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
@@ -31,33 +36,74 @@ R2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 # providers isn't possible in one command. Instead: sync source -> local
 # tmp dir (Supabase creds), then local tmp dir -> R2 (R2 creds).
 WORKDIR=$(mktemp -d)
+# Beside WORKDIR, not inside it: everything inside is uploaded to R2.
+LIVE_KEYS="$WORKDIR.live"
+BACKUP_KEYS="$WORKDIR.backup"
+LISTING="$WORKDIR.listing"
+LISTED_KEYS="$WORKDIR.listed"
+ERRORS="$WORKDIR.errors"
 cleanup() {
   rm -rf "$WORKDIR"
+  rm -f "$LIVE_KEYS" "$BACKUP_KEYS" "$LISTING" "$LISTED_KEYS" "$ERRORS"
 }
 trap cleanup EXIT
+
+# Turns captured error text into one of a few fixed phrases. The text itself
+# names files and addresses, so none of it is ever printed.
+error_class() {
+  local code
+  for code in AccessDenied InvalidAccessKeyId SignatureDoesNotMatch ExpiredToken \
+    NoSuchBucket NoSuchKey SlowDown InternalError ServiceUnavailable RequestTimeout 403 404; do
+    if grep -qF "($code)" "$ERRORS"; then echo "$code"; return; fi
+  done
+  if grep -qF "Could not connect to the endpoint URL" "$ERRORS"; then echo "could not connect"
+  elif grep -qiE "timed out|timeout" "$ERRORS"; then echo "timed out"
+  elif grep -qF "Unable to locate credentials" "$ERRORS"; then echo "missing credentials"
+  elif grep -qF "No space left on device" "$ERRORS"; then echo "disk full"
+  else echo "unrecognised error"
+  fi
+}
+
+# quietly "<step name>" <output file> <command...>
+# Sends the command's normal output to the file and holds back its error
+# output. On failure, prints the step, exit code and error class, then exits
+# with the command's own exit code.
+quietly() {
+  local step="$1" out="$2" code=0
+  shift 2
+  "$@" > "$out" 2> "$ERRORS" || code=$?
+  if [ "$code" -ne 0 ]; then
+    echo "ERROR: $step failed (exit $code: $(error_class))" >&2
+    exit "$code"
+  fi
+}
 
 echo "== Downloading from Supabase Storage =="
 AWS_ACCESS_KEY_ID="$SUPABASE_STORAGE_S3_ACCESS_KEY_ID" \
 AWS_SECRET_ACCESS_KEY="$SUPABASE_STORAGE_S3_SECRET_ACCESS_KEY" \
-aws s3 sync "s3://uploads" "$WORKDIR" \
-  --endpoint-url "$SUPABASE_STORAGE_S3_ENDPOINT" --region auto
+quietly "download from Supabase Storage" /dev/null \
+  aws s3 sync "s3://uploads" "$WORKDIR" \
+  --endpoint-url "$SUPABASE_STORAGE_S3_ENDPOINT" --region auto --only-show-errors
 
 echo "== Uploading to R2 (additive) =="
 AWS_ACCESS_KEY_ID="$R2_STORAGE_ACCESS_KEY_ID" \
 AWS_SECRET_ACCESS_KEY="$R2_STORAGE_SECRET_ACCESS_KEY" \
-aws s3 sync "$WORKDIR" "s3://${R2_STORAGE_BUCKET_NAME}/uploads" \
-  --endpoint-url "$R2_ENDPOINT" --region auto
+quietly "upload to R2" /dev/null \
+  aws s3 sync "$WORKDIR" "s3://${R2_STORAGE_BUCKET_NAME}/uploads" \
+  --endpoint-url "$R2_ENDPOINT" --region auto --only-show-errors
 
 echo "== Moving backup copies of deleted files to deleted/ =="
-LIVE_KEYS="$WORKDIR.live"
-BACKUP_KEYS="$WORKDIR.backup"
-(cd "$WORKDIR" && find . -type f | sed 's|^\./|uploads/|') | LC_ALL=C sort > "$LIVE_KEYS"
+list_downloaded() {
+  cd "$WORKDIR" && find . -type f | sed 's|^\./|uploads/|' | LC_ALL=C sort
+}
+(quietly "listing the downloaded files" "$LIVE_KEYS" list_downloaded)
 AWS_ACCESS_KEY_ID="$R2_STORAGE_ACCESS_KEY_ID" \
 AWS_SECRET_ACCESS_KEY="$R2_STORAGE_SECRET_ACCESS_KEY" \
-aws s3api list-objects-v2 --bucket "$R2_STORAGE_BUCKET_NAME" --prefix uploads/ \
-  --endpoint-url "$R2_ENDPOINT" --region auto --output json \
-  | jq -r '.Contents[]?.Key' | LC_ALL=C sort > "$BACKUP_KEYS"
-trap 'cleanup; rm -f "$LIVE_KEYS" "$BACKUP_KEYS"' EXIT
+quietly "listing the R2 backup" "$LISTING" \
+  aws s3api list-objects-v2 --bucket "$R2_STORAGE_BUCKET_NAME" --prefix uploads/ \
+  --endpoint-url "$R2_ENDPOINT" --region auto --output json
+quietly "reading the R2 listing" "$LISTED_KEYS" jq -r '.Contents[]?.Key' "$LISTING"
+LC_ALL=C sort "$LISTED_KEYS" > "$BACKUP_KEYS"
 
 LIVE_COUNT=$(wc -l < "$LIVE_KEYS")
 BACKUP_COUNT=$(wc -l < "$BACKUP_KEYS")
@@ -79,7 +125,8 @@ printf '%s\n' "$TO_MOVE" | while IFS= read -r key; do
   [ -z "$key" ] && continue
   AWS_ACCESS_KEY_ID="$R2_STORAGE_ACCESS_KEY_ID" \
   AWS_SECRET_ACCESS_KEY="$R2_STORAGE_SECRET_ACCESS_KEY" \
-  aws s3 mv "s3://${R2_STORAGE_BUCKET_NAME}/${key}" "s3://${R2_STORAGE_BUCKET_NAME}/deleted/${key}" \
+  quietly "move to deleted/" /dev/null \
+    aws s3 mv "s3://${R2_STORAGE_BUCKET_NAME}/${key}" "s3://${R2_STORAGE_BUCKET_NAME}/deleted/${key}" \
     --endpoint-url "$R2_ENDPOINT" --region auto --only-show-errors
 done
 
