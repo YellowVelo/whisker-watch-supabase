@@ -21,7 +21,7 @@
 // Run: deno test --allow-net --allow-env supabase/functions/beta-signup/index.test.ts
 
 import { assertEquals, assertExists } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { adminClient, callFunction, requireEnv } from '../_shared/testHelpers.ts';
+import { adminClient, callFunction, clearSignupRateLimits, requireEnv } from '../_shared/testHelpers.ts';
 
 let scratchCounter = 0;
 function scratchEmail(label: string): string {
@@ -53,6 +53,7 @@ async function deleteBetaSignup(email: string): Promise<void> {
 }
 
 Deno.test('beta-signup: happy path stores the row and returns success', async () => {
+  await clearSignupRateLimits();
   const email = scratchEmail('happy');
   try {
     const { status, json } = await callFunction('beta-signup', '', validPayload(email));
@@ -77,6 +78,7 @@ Deno.test('beta-signup: happy path stores the row and returns success', async ()
 });
 
 Deno.test('beta-signup: rejects an invalid email and stores nothing', async () => {
+  await clearSignupRateLimits();
   const email = 'not-a-valid-email';
 
   const { status, json } = await callFunction('beta-signup', '', validPayload(email));
@@ -90,6 +92,7 @@ Deno.test('beta-signup: rejects an invalid email and stores nothing', async () =
 });
 
 Deno.test('beta-signup: rejects an invalid condition_status value', async () => {
+  await clearSignupRateLimits();
   const email = scratchEmail('bad-condition-status');
   try {
     const { status, json } = await callFunction(
@@ -110,6 +113,7 @@ Deno.test('beta-signup: rejects an invalid condition_status value', async () => 
 });
 
 Deno.test('beta-signup: rejects a request with a missing turnstile_token and stores nothing', async () => {
+  await clearSignupRateLimits();
   const email = scratchEmail('no-turnstile');
   try {
     const { status, json } = await callFunction('beta-signup', '', validPayload(email, { turnstile_token: '' }));
@@ -126,6 +130,7 @@ Deno.test('beta-signup: rejects a request with a missing turnstile_token and sto
 });
 
 Deno.test('beta-signup: rate limit blocks repeated attempts for the same email within the window', async () => {
+  await clearSignupRateLimits();
   // Limit is 3/hour per email (see index.ts's EMAIL_RATE_LIMIT).
   // Validation and CAPTCHA verification both happen BEFORE the rate
   // limit check (see index.ts), so an invalid payload never consumes

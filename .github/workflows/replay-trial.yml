@@ -32,6 +32,43 @@ jobs:
       - name: Every function starts
         run: bash scripts/check-functions-start.sh "$PROJECT_URL"
 
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Seed what the tests expect
+        id: seed
+        run: node scripts/ci-backend/seed.mjs seed "$WORKDIR"
+
+      - name: Backend tests
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: node scripts/ci-backend/run-tests.mjs backend --env-file="$WORKDIR/test.env"
+
+      - name: Code checks
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: node scripts/ci-backend/run-tests.mjs code
+
+      - name: Unit tests
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: node scripts/ci-backend/run-tests.mjs unit
+
+      - name: No email was sent
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: node scripts/ci-backend/seed.mjs check "$WORKDIR"
+
+      # The local database's address and password are the CLI's public
+      # defaults, not a secret.
+      - name: Security scanner
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes supabase@2.109.1 db advisors \
+            --db-url 'postgresql://postgres:postgres@127.0.0.1:54322/postgres?sslmode=disable' \
+            --type security --level info -o json \
+            >"$RUNNER_TEMP/advisors.json" 2>"$RUNNER_TEMP/advisors.err" || { cat "$RUNNER_TEMP/advisors.err" >&2; exit 1; }
+          node scripts/security-scan/check-advisors.mjs --db-url-mode --cli-stderr "$RUNNER_TEMP/advisors.err" "$RUNNER_TEMP/advisors.json"
+
       - name: Demonstration - a function that crashes on startup fails the check
         shell: bash
         run: |

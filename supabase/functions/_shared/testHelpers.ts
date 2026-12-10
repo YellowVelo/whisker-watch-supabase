@@ -11,8 +11,9 @@
 // .env.playwright.example — and
 // docs/features/requirements-database-backups.md for the sibling
 // pattern of scoping secrets to a specific project):
-//   SUPABASE_URL              - the target project's URL (must be
-//                                wysker-watch-dev, never production)
+//   SUPABASE_URL              - the target backend's URL: CI's throwaway
+//                                one (scripts/ci-backend/seed.mjs, spec 0093)
+//                                or wysker-watch-dev, never production
 //   SUPABASE_ANON_KEY          - that project's anon/publishable key
 //   SUPABASE_SERVICE_ROLE_KEY  - that project's service-role key, used
 //                                only to create/inspect/clean up scratch
@@ -110,6 +111,9 @@ export async function signIn(email: string, password: string): Promise<ScratchUs
   };
 }
 
+// With no accessToken (a logged-out caller of a public function), the
+// Publishable key is sent as the bearer token, as the app's own client does;
+// the functions' JWT check refuses an empty one.
 export async function callFunction(
   functionName: string,
   accessToken: string,
@@ -118,7 +122,7 @@ export async function callFunction(
   const res = await fetch(functionsUrl(functionName), {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${accessToken}`,
+      Authorization: `Bearer ${accessToken || requireEnv('SUPABASE_ANON_KEY')}`,
       apikey: requireEnv('SUPABASE_ANON_KEY'),
       'Content-Type': 'application/json',
     },
@@ -126,6 +130,33 @@ export async function callFunction(
   });
   const json = await res.json().catch(() => ({}));
   return { status: res.status, json };
+}
+
+// ── Public sign-up functions (spec 0093) ──────────────────────────────────
+
+// Puts a scratch address on the suppression list, so sendEmail() records the
+// attempt as 'suppressed' and never calls the email provider. Works with no
+// provider key (CI's throwaway backend) and sends nothing from dev either.
+export async function suppressEmail(email: string): Promise<void> {
+  const { error } = await adminClient().from('email_suppressions').insert({ email, reason: 'bounced' });
+  if (error) throw new Error(`email suppression failed: ${error.message}`);
+}
+
+// Removes what a scratch address left behind: its send log and suppression.
+export async function forgetScratchEmail(email: string): Promise<void> {
+  const admin = adminClient();
+  await admin.from('email_logs').delete().eq('recipient_email', email);
+  await admin.from('email_suppressions').delete().eq('email', email);
+}
+
+// The public sign-up functions allow 20 requests an hour per network address,
+// which every test shares. Clears their counters so one test's requests don't
+// count against the next.
+export async function clearSignupRateLimits(): Promise<void> {
+  for (const prefix of ['signup', 'beta-signup', 'early-adopter-signup']) {
+    const { error } = await adminClient().from('rate_limit_hits').delete().like('rate_key', `${prefix}:%`);
+    if (error) throw new Error(`rate limit cleanup failed: ${error.message}`);
+  }
 }
 
 // ── Realistic test household (spec 0091, FR6) ─────────────────────────────

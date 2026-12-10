@@ -13,3 +13,22 @@ enabled = false
 
 [analytics]
 enabled = false
+
+# Sign-in settings as on the hosted projects (0006 Technical Standards §11):
+# public sign-up off, email confirmation on, 8-character minimum.
+[auth]
+site_url = "http://localhost:5173"
+additional_redirect_urls = ["http://localhost:5173/verify-email"]
+enable_signup = false
+minimum_password_length = 8
+
+# This one switches email sign-in as a whole; off would block every login.
+[auth.email]
+enable_signup = true
+enable_confirmations = true
+
+# Raised: every test signs in from one address.
+[auth.rate_limit]
+sign_in_sign_ups = 10000
+token_refresh = 10000
+token_verifications = 10000

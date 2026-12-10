@@ -22,7 +22,7 @@
 // Run: deno test --allow-net --allow-env supabase/functions/early-adopter-signup/index.test.ts
 
 import { assertEquals, assertExists } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { adminClient, callFunction } from '../_shared/testHelpers.ts';
+import { adminClient, callFunction, clearSignupRateLimits } from '../_shared/testHelpers.ts';
 
 let scratchCounter = 0;
 function scratchEmail(label: string): string {
@@ -52,6 +52,7 @@ async function deleteEarlyAdopter(email: string): Promise<void> {
 }
 
 Deno.test('early-adopter-signup: happy path stores the row and returns success', async () => {
+  await clearSignupRateLimits();
   const email = scratchEmail('happy');
   try {
     const { status, json } = await callFunction('early-adopter-signup', '', validPayload(email));
@@ -75,6 +76,7 @@ Deno.test('early-adopter-signup: happy path stores the row and returns success',
 });
 
 Deno.test('early-adopter-signup: rejects a missing first name and stores nothing', async () => {
+  await clearSignupRateLimits();
   const email = scratchEmail('no-name');
 
   const { status, json } = await callFunction('early-adopter-signup', '', validPayload(email, { first_name: '' }));
@@ -88,6 +90,7 @@ Deno.test('early-adopter-signup: rejects a missing first name and stores nothing
 });
 
 Deno.test('early-adopter-signup: rejects an invalid email and stores nothing', async () => {
+  await clearSignupRateLimits();
   const email = 'not-a-valid-email';
 
   const { status, json } = await callFunction('early-adopter-signup', '', validPayload(email));
@@ -101,6 +104,7 @@ Deno.test('early-adopter-signup: rejects an invalid email and stores nothing', a
 });
 
 Deno.test('early-adopter-signup: rejects consent !== true and stores nothing', async () => {
+  await clearSignupRateLimits();
   const email = scratchEmail('no-consent');
 
   const { status, json } = await callFunction('early-adopter-signup', '', validPayload(email, { consent: false }));
@@ -114,6 +118,7 @@ Deno.test('early-adopter-signup: rejects consent !== true and stores nothing', a
 });
 
 Deno.test('early-adopter-signup: rejects a request with a missing turnstile_token and stores nothing', async () => {
+  await clearSignupRateLimits();
   const email = scratchEmail('no-turnstile');
   try {
     const { status, json } = await callFunction(
@@ -134,6 +139,7 @@ Deno.test('early-adopter-signup: rejects a request with a missing turnstile_toke
 });
 
 Deno.test('early-adopter-signup: rate limit blocks repeated attempts for the same email within the window', async () => {
+  await clearSignupRateLimits();
   // Limit is 3/hour per email (see index.ts's EMAIL_RATE_LIMIT).
   // Validation and CAPTCHA verification both happen BEFORE the rate
   // limit check (see index.ts), so an invalid payload never consumes
