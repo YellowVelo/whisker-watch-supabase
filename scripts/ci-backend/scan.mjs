@@ -24,7 +24,13 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACCEPTED_PATH, cliAdvisorText, parseAdvisorOutput, runCheck } from '../security-scan/check-advisors.mjs';
+import {
+  ACCEPTED_PATH,
+  cliAdvisorText,
+  parseAdvisorOutput,
+  redactConnectionStrings,
+  runCheck,
+} from '../security-scan/check-advisors.mjs';
 
 const CLI = 'supabase@2.109.1';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -130,7 +136,7 @@ function main() {
     psql(ADMIN_URL, 'alter database postgres reset "pgrst.db_schemas";');
   }
 
-  if (cli.status !== 0) process.stderr.write(cli.stderr ?? '');
+  if (cli.status !== 0) process.stderr.write(redactConnectionStrings(cli.stderr));
   const { code, report } = judge({
     cliExitCode: cli.status,
     cliStdout: cli.stdout,
