@@ -43,45 +43,59 @@ describe('stage plan', () => {
 });
 
 describe('summarizeFailure', () => {
-  const output = (file, error) =>
+  // The real shape from CLI 2.109.1: no code or message, only the statement.
+  const cli = (file) =>
     [
+      'Connecting to local database...',
       `Applying migration ${file}...`,
-      error,
-      'At statement: 1',
-      "INSERT INTO public.pets VALUES ('Secret Pet')",
-      'DETAIL: Failing row contains (Secret Pet).',
+      '\u001b[31meffect/sql/SqlError: Failed to execute statement',
+      'At statement: 0',
+      "INSERT INTO public.pets VALUES ('Secret Pet', '",
+      "ERROR:  99999: Secret')\u001b[39m",
+      'Try rerunning the command with --debug to troubleshoot the error.',
     ].join('\n');
+  // psql with VERBOSITY=verbose.
+  const psql = (file, error) =>
+    [
+      `psql:/tmp/ci-backend/supabase/migrations/${file}:3: ${error}`,
+      'DETAIL:  Failing row contains (Secret Pet).',
+      'CONTEXT:  SQL statement "INSERT INTO public.pets VALUES (\'Secret Pet\')"',
+      "LINE 1: INSERT INTO public.pets VALUES ('Secret Pet')",
+      'LOCATION:  ExecConstraints, execMain.c:2009',
+    ].join('\n');
+  const summarize = (file, error) => summarizeFailure(cli(file), [], psql(file, error));
+
+  it('shows the database code and message, and nothing else', () => {
+    expect(summarize('9999_bad.sql', 'ERROR:  42P01: relation "public.nope" does not exist')).toBe(
+      'Failed migration: 9999_bad.sql\nERROR:  42P01: relation "public.nope" does not exist',
+    );
+  });
 
   it('shows only the code and constraint for a data migration', () => {
-    const summary = summarizeFailure(
-      output(
-        '0007_restore.sql',
-        'ERROR: new row for relation "pets" violates check constraint "pets_species_check" (SQLSTATE 23514)',
-      ),
-    );
-    expect(summary).toBe(
+    const error =
+      'ERROR:  23514: new row for relation "pets" violates check constraint "pets_species_check"';
+    expect(summarize('0007_restore.sql', error)).toBe(
       'Failed migration: 0007_restore.sql\nSQLSTATE: 23514\nConstraint: pets_species_check',
     );
   });
 
   it('hides quoted values while the database holds personal data', () => {
-    const summary = summarizeFailure(
-      output('0012_x.sql', 'ERROR: invalid value "Secret Pet" for column "name" (SQLSTATE 22P02)'),
+    const summary = summarize(
+      '0012_x.sql',
+      'ERROR:  22P02: invalid value "Secret Pet" for column "name"',
     );
     expect(summary).toContain('"[hidden]" for column "name"');
     expect(summary).not.toContain('Secret');
   });
 
-  it('shows the error line, never the statement or DETAIL, otherwise', () => {
-    const summary = summarizeFailure(
-      output('9999_bad.sql', 'ERROR: relation "public.nope" does not exist (SQLSTATE 42P01)'),
+  it('never takes an error line from the CLI output', () => {
+    expect(summarizeFailure(cli('9999_bad.sql'))).toBe(
+      'Failed migration: 9999_bad.sql\nNo database error line found.',
     );
-    expect(summary).toContain('42P01');
-    expect(summary).not.toContain('Secret');
   });
 
   it('treats an unidentified failure in a data stage as data', () => {
-    const summary = summarizeFailure('ERROR: bad "Secret Pet" (SQLSTATE 22P02)', ['0003_real.sql']);
-    expect(summary).toBe('Failed migration: not identified\nSQLSTATE: 22P02');
+    const summary = summarizeFailure('failed to connect', ['0003_real.sql']);
+    expect(summary).toBe('Failed migration: not identified\nSQLSTATE: unknown');
   });
 });

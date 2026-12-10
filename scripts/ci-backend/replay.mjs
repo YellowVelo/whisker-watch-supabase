@@ -105,12 +105,18 @@ function redactValues(line) {
   );
 }
 
-// What may be said about a failed CLI run: which migration, and the database's
-// one-line error. Never the failing statement or the DETAIL line (both can
-// hold rows).
-export function summarizeFailure(output, stageFiles = []) {
-  const applied = [...output.matchAll(/Applying migration (\S+?\.sql)/g)].map((m) => m[1]);
-  const failed = applied.at(-1);
+// The last migration the CLI said it was applying.
+export function failedMigration(cliOutput) {
+  return [...cliOutput.matchAll(/Applying migration (\S+?\.sql)/g)].at(-1)?.[1];
+}
+
+// What may be said about a failed run: which migration, and the database's
+// one-line error. CLI 2.109.1 reports only "Failed to execute statement" and
+// the statement itself, so nothing from its output is printed except the file
+// name. The error comes from replayFailure()'s psql output, and only its
+// ERROR line: never the statement, DETAIL or CONTEXT (all can hold rows).
+export function summarizeFailure(cliOutput, stageFiles = [], psqlOutput = '') {
+  const failed = failedMigration(cliOutput);
   const lines = [`Failed migration: ${failed ?? 'not identified'}`];
   const suspects = failed ? [failed] : stageFiles;
   const isData = suspects.some((f) => DATA_MIGRATIONS.includes(migrationNumber(f)));
@@ -119,17 +125,16 @@ export function summarizeFailure(output, stageFiles = []) {
     return n >= '0003' && n <= '0027';
   });
 
+  const found = psqlOutput.match(/^(?:psql:.*?:\d+: )?(ERROR: +([0-9A-Z]{5}): [^\r\n]*)/m);
   if (isData) {
-    const state = output.match(/SQLSTATE:?\s*([0-9A-Z]{5})/)?.[1];
-    const constraint = output.match(/constraint "([a-z0-9_]+)"/)?.[1];
-    lines.push(`SQLSTATE: ${state ?? 'unknown'}`);
+    const constraint = found?.[1].match(/constraint "([a-z0-9_]+)"/)?.[1];
+    lines.push(`SQLSTATE: ${found?.[2] ?? 'unknown'}`);
     if (constraint) lines.push(`Constraint: ${constraint}`);
-    return lines.join('\n');
+  } else if (found) {
+    lines.push((holdsData ? redactValues(found[1]) : found[1]).trim().slice(0, 300));
+  } else {
+    lines.push('No database error line found.');
   }
-
-  const error = output.split(/\r?\n/).find((l) => /ERROR:|\(SQLSTATE/.test(l));
-  if (!error) lines.push('No database error line found.');
-  else lines.push((holdsData ? redactValues(error) : error).trim().slice(0, 300));
   return lines.join('\n');
 }
 
@@ -195,10 +200,24 @@ function copyMigrations(workdir, files) {
   }
 }
 
+// Runs the failed migration again through psql, only to learn the database's
+// error, then rolls it back. The output goes to summarizeFailure(), never
+// straight to the log.
+function replayFailure(workdir, file) {
+  const migration = path.join(workdir, 'supabase', 'migrations', file);
+  return run('psql', [
+    DB_URL, '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose',
+    '-c', 'begin', '-f', migration, '-c', 'rollback',
+  ]).output;
+}
+
 // Applies whatever is pending in the temporary copy.
 function apply(workdir, files = []) {
   const result = supabase(workdir, ['migration', 'up', '--local']);
-  if (!result.ok) throw new Error(summarizeFailure(result.output, files));
+  if (result.ok) return;
+  const failed = failedMigration(result.output);
+  const psqlOutput = failed ? replayFailure(workdir, failed) : '';
+  throw new Error(summarizeFailure(result.output, files, psqlOutput));
 }
 
 function build(workdir) {
