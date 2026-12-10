@@ -58,7 +58,7 @@ These apply to every task, NORMAL or PROTECTED (spec 0091, PA-22). Specs don't n
 
 1. **Refusal tests for every access change.** Every new or changed access rule, database function or Edge Function ships with a test proving a logged-out visitor, a signed-in stranger and the wrong role are refused, not only that the right person is allowed.
 2. **Test against a realistic household.** New security tests use `buildRealisticHousehold()` and `cleanupHousehold()` from `supabase/functions/_shared/testHelpers.ts`. The household has a primary owner, two co-owners, a sitter on an open sit, a stranger, real records, a photo file and a document file. Existing tests don't have to switch. A refusal must be checked as a real refusal (the specific error, empty result or status the rule produces), never "any error", since a test that passes on any error also passes when the code is simply broken.
-3. **Supabase's security scanner must pass.** CI runs it on every PR against dev, and env-diff rule R6 runs it on all three projects after each migration push. An error always fails. A warning fails unless it's on `supabase/security-advisor-accepted.json` with a written reason. Info notes are shown but never fail.
+3. **Supabase's security scanner must pass.** CI runs it on every PR against a throwaway backend built from that PR's commit (spec 0093), and env-diff rule R6 runs it on all three projects after each migration push. Auth-setting warnings only show up in R6. An error always fails. A warning fails unless it's on `supabase/security-advisor-accepted.json` with a written reason. Info notes are shown but never fail.
 4. **Editing the accepted list is PROTECTED.** Any edit to `supabase/security-advisor-accepted.json` (adding, removing or changing an entry) makes the task PROTECTED and needs Lynn's OK before merge.
 
 ## Merging (risk-tiered)
@@ -97,7 +97,11 @@ Lynn's merge approvals don't change.
 
 ## Databases and environments
 
-- Agents test against **`wysker-watch-dev`** only (the same place CI's Deno and e2e tests run). Before pushing a migration there, check `supabase migration list` for another session's unmerged migration.
+- **CI tests the PR's own commit (spec 0093).** The `edge-functions` job builds a temporary backend on GitHub from that commit (every migration on an empty database, every function from its code), runs the backend tests and security scanner there, and destroys it. Nothing is deployed anywhere, so a dev deploy is never needed to get CI to pass. Its one "Dev settings check" step reads hosted dev and is not proof about the commit.
+- **e2e is not proof about the commit's backend.** The browser tests still run against the shared dev backend.
+- Among hosted projects, agents test against **`wysker-watch-dev`** only. Unmerged migrations or functions go on dev only for browser tests or Lynn's phone testing, with the reverse change written first, and dev is put back if the work is dropped. The commands, all pinned to dev, are in `0006` §11, which also says how to check that dev matches `main`.
+- **A new commit or a changed `main` means a new run.** A result belongs to one commit, and GitHub's ruleset on `main` requires the branch to be up to date before merging.
+- **Release evidence.** Every CI job saves a record of what was tested; `docs/testing/release-evidence/README.md` says how to combine them for a release candidate. "Not recorded" never counts as a pass.
 - **Never** use `wysker-watch-restore-scratch` — the restore drill wipes it.
 - No subagent pushes to staging or prod or reads prod data. Pushing backend changes to all three projects after merge is the orchestrator's shipping step, done per `0006 Technical Standards.md` §11 (including the function permission check query and `scripts/check-functions-start.sh`).
 - No agent pushes to `main`. In cloud sessions, all work goes on the session's assigned branch.
@@ -105,6 +109,7 @@ Lynn's merge approvals don't change.
 ## Branches and scope
 
 - One branch per session, as `CLAUDE.md` says; a branch may hold several specs or fixes. Each planned task is one or more commits on it, so the reviewer reviews that task's commit range.
+- **One worktree per session (spec 0093).** Every session that changes anything on a branch works in its own worktree (a separate copy of the project folder with its own branch), never in the shared main folder `C:\dev\whisker-watch-supabase`. A new worktree gets `npm ci`, `.env` and `.env.playwright` before any work. The orchestrator passes the builder and QA agents the expected worktree path and branch; before any commit the agent checks `git rev-parse --show-toplevel`, the branch name, and that `git rev-parse --git-dir` differs from `--git-common-dir` (compared as absolute paths), and stops on any mismatch.
 - Small tasks, each traced to a spec acceptance criterion.
 - Agents stop and ask when: the spec is ambiguous, the work needs a decision the spec doesn't make, a PROTECTED change might not be safe, or a finding survives two fix rounds.
 

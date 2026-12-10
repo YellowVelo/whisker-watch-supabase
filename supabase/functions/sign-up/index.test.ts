@@ -5,20 +5,23 @@
 // empty access token (callFunction('', ...)), the same way a real
 // unauthenticated browser request would.
 //
-// Note on real email sends: unlike delete-pet/delete-account (which never
-// trigger sendEmail()), a successful 'signup' call here does attempt a
-// real Resend send to a synthetic ci-scratch-*@wyskerwatch.com address
-// that has no real inbox. That's a deliberate, accepted tradeoff (same
-// domain convention createScratchUser already uses elsewhere), but it
-// does mean these tests generate real bounces against wyskerwatch.com's
-// Resend account unless/until a Resend sandbox/test-mode key is set up
-// for CI — flagged here rather than silently accepted.
+// No real email is sent (spec 0093): each address that would get a link is
+// put on the suppression list first, so sendEmail() logs the attempt as
+// 'suppressed' and never calls Resend.
 //
 // Run: deno test --allow-net --allow-env supabase/functions/sign-up/index.test.ts
 
 import { assertEquals, assertExists } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { createClient } from 'jsr:@supabase/supabase-js@2.119.2';
-import { adminClient, callFunction, deleteScratchUser, requireEnv } from '../_shared/testHelpers.ts';
+import {
+  adminClient,
+  callFunction,
+  clearSignupRateLimits,
+  deleteScratchUser,
+  forgetScratchEmail,
+  requireEnv,
+  suppressEmail,
+} from '../_shared/testHelpers.ts';
 
 let scratchCounter = 0;
 function scratchEmail(label: string): string {
@@ -28,19 +31,16 @@ function scratchEmail(label: string): string {
 
 // sendEmail() writes an email_logs row for every attempt (sent, failed or
 // suppressed), so a verify-email row for the address is the observable
-// that a link was (or wasn't) sent.
+// that a link was (or wasn't) attempted. Every attempt must be suppressed.
 async function verifyEmailLogCount(email: string): Promise<number> {
   const { data, error } = await adminClient()
     .from('email_logs')
-    .select('id')
+    .select('status')
     .eq('recipient_email', email)
     .eq('template_name', 'verify-email');
   if (error) throw new Error(`email_logs lookup failed: ${error.message}`);
+  for (const row of data ?? []) assertEquals(row.status, 'suppressed');
   return data?.length ?? 0;
-}
-
-async function deleteEmailLogs(email: string): Promise<void> {
-  await adminClient().from('email_logs').delete().eq('recipient_email', email);
 }
 
 function anonClient() {
@@ -77,6 +77,8 @@ Deno.test('sign-up: signup creates an unconfirmed account with no password and r
   // The current sign-up page's request: first name and email only, no
   // password field (spec 0086).
   const email = scratchEmail('signup-happy');
+  await clearSignupRateLimits();
+  await suppressEmail(email);
   let userId: string | null = null;
   try {
     const { status, json } = await callFunction('sign-up', '', {
@@ -113,13 +115,15 @@ Deno.test('sign-up: signup creates an unconfirmed account with no password and r
     // A link was sent (sendEmail logs every attempt).
     assertEquals(await verifyEmailLogCount(email), 1);
   } finally {
-    await deleteEmailLogs(email);
+    await forgetScratchEmail(email);
     if (userId) await deleteScratchUser(userId);
   }
 });
 
 Deno.test('sign-up: signing up twice for the same (still-unconfirmed) email does not create a duplicate account', async () => {
   const email = scratchEmail('signup-dupe');
+  await clearSignupRateLimits();
+  await suppressEmail(email);
   let userId: string | null = null;
   try {
     const first = await callFunction('sign-up', '', { action: 'signup', email });
@@ -143,13 +147,14 @@ Deno.test('sign-up: signing up twice for the same (still-unconfirmed) email does
     // Still unconfirmed, so the second call resends.
     assertEquals(await verifyEmailLogCount(email), 2);
   } finally {
-    await deleteEmailLogs(email);
+    await forgetScratchEmail(email);
     if (userId) await deleteScratchUser(userId);
   }
 });
 
 Deno.test('sign-up: resend for an email with no account is enumeration-safe (same generic response, no account created)', async () => {
   const email = scratchEmail('resend-nonexistent');
+  await clearSignupRateLimits();
 
   const { status, json } = await callFunction('sign-up', '', { action: 'resend', email });
 
@@ -166,6 +171,8 @@ Deno.test('sign-up: sending a password still leaves the account with no password
   // request must still work, and the account must not get that password:
   // only the inbox owner sets one, on the finish page.
   const email = scratchEmail('signup-ignores-password');
+  await clearSignupRateLimits();
+  await suppressEmail(email);
   let userId: string | null = null;
   try {
     const { status, json } = await callFunction('sign-up', '', {
@@ -221,13 +228,15 @@ Deno.test('sign-up: sending a password still leaves the account with no password
     assertEquals(authUser?.user?.user_metadata?.privacy_version, undefined);
     assertEquals(authUser?.user?.user_metadata?.marketing_opt_in, undefined);
   } finally {
-    await deleteEmailLogs(email);
+    await forgetScratchEmail(email);
     if (userId) await deleteScratchUser(userId);
   }
 });
 
 Deno.test('sign-up: resend sends a fresh link after a real link click when no consent is recorded (spec 0086 decisions 1, 7)', async () => {
   const email = scratchEmail('resend-clicked-no-consent');
+  await clearSignupRateLimits();
+  await suppressEmail(email);
   const admin = adminClient();
   const userId = await createClickedSignupUser(email);
   try {
@@ -243,13 +252,15 @@ Deno.test('sign-up: resend sends a fresh link after a real link click when no co
 
     assertEquals(await verifyEmailLogCount(email), 1);
   } finally {
-    await deleteEmailLogs(email);
+    await forgetScratchEmail(email);
     await deleteScratchUser(userId);
   }
 });
 
 Deno.test('sign-up: signup sends a fresh link after a real link click when no consent is recorded (spec 0086 decisions 1, 7)', async () => {
   const email = scratchEmail('signup-clicked-no-consent');
+  await clearSignupRateLimits();
+  await suppressEmail(email);
   const admin = adminClient();
   const userId = await createClickedSignupUser(email);
   try {
@@ -264,13 +275,15 @@ Deno.test('sign-up: signup sends a fresh link after a real link click when no co
     const { data: allProfiles } = await admin.from('profiles').select('id').eq('email', email);
     assertEquals(allProfiles?.length, 1);
   } finally {
-    await deleteEmailLogs(email);
+    await forgetScratchEmail(email);
     await deleteScratchUser(userId);
   }
 });
 
 Deno.test('sign-up: signup and resend send nothing to a confirmed account with consent recorded (same generic response)', async () => {
   const email = scratchEmail('confirmed-with-consent');
+  await clearSignupRateLimits();
+  await suppressEmail(email);
   const admin = adminClient();
   const userId = await createClickedSignupUser(email);
   try {
@@ -293,7 +306,7 @@ Deno.test('sign-up: signup and resend send nothing to a confirmed account with c
 
     assertEquals(await verifyEmailLogCount(email), 0);
   } finally {
-    await deleteEmailLogs(email);
+    await forgetScratchEmail(email);
     await deleteScratchUser(userId);
   }
 });
@@ -302,6 +315,8 @@ Deno.test('sign-up: signup and resend send a link to an older unconfirmed accoun
   // Accounts made before spec 0086 were created with a password and left
   // unconfirmed until the link was clicked.
   const email = scratchEmail('unconfirmed-with-password');
+  await clearSignupRateLimits();
+  await suppressEmail(email);
   const admin = adminClient();
   const { data: created, error: createError } = await admin.auth.admin.createUser({
     email,
@@ -329,7 +344,7 @@ Deno.test('sign-up: signup and resend send a link to an older unconfirmed accoun
     const { data: allProfiles } = await admin.from('profiles').select('id').eq('email', email);
     assertEquals(allProfiles?.length, 1);
   } finally {
-    await deleteEmailLogs(email);
+    await forgetScratchEmail(email);
     await deleteScratchUser(userId);
   }
 });
@@ -340,6 +355,8 @@ Deno.test('sign-up: signup for a pending invitee does not replace their invite l
   // (a recovery link) without minting a new invite token, so the link in
   // the invite email still works.
   const email = scratchEmail('signup-pending-invitee');
+  await clearSignupRateLimits();
+  await suppressEmail(email);
   const admin = adminClient();
   const { data: linkData, error: linkError } = await admin.auth.admin.generateLink({ type: 'invite', email });
   if (linkError || !linkData?.user || !linkData.properties?.hashed_token) {
@@ -360,7 +377,7 @@ Deno.test('sign-up: signup for a pending invitee does not replace their invite l
     assertEquals(verifyError, null);
     assertEquals(verified?.session?.user?.id, userId);
   } finally {
-    await deleteEmailLogs(email);
+    await forgetScratchEmail(email);
     await deleteScratchUser(userId);
   }
 });
@@ -396,6 +413,7 @@ Deno.test('sign-up: an invite-minted token redeems as type signup (the link type
 
 Deno.test('sign-up: rate limit blocks repeated attempts for the same email within the window', async () => {
   const email = scratchEmail('rate-limited');
+  await clearSignupRateLimits();
   const createdUserIds: string[] = [];
   try {
     // The rate limit (5/hour, see migration 0039) is keyed by email
@@ -410,5 +428,6 @@ Deno.test('sign-up: rate limit blocks repeated attempts for the same email withi
     assertEquals(lastStatus, 429);
   } finally {
     for (const id of createdUserIds) await deleteScratchUser(id);
+    await clearSignupRateLimits();
   }
 });

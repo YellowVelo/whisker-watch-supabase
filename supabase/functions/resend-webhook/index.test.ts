@@ -1,7 +1,7 @@
-// Integration tests for the deployed resend-webhook Edge Function, run
-// against wysker-watch-dev over HTTP (see _shared/testHelpers.ts for the
-// required env vars and why this calls the deployed function instead of
-// importing the handler in-process).
+// Integration tests for the resend-webhook Edge Function, over HTTP. CI
+// runs them against a throwaway backend built from the commit (spec 0093);
+// by hand they run against what's deployed on wysker-watch-dev. See
+// _shared/testHelpers.ts for the required env vars.
 //
 // This function is deployed with --no-verify-jwt (Resend never presents a
 // Supabase JWT), so these tests call it directly with fetch and hand-craft
@@ -9,10 +9,9 @@
 // involved, unlike delete-pet/delete-account's tests.
 //
 // Requires one additional env var beyond testHelpers.ts's usual set:
-//   RESEND_WEBHOOK_SECRET - must match the same value configured as this
-//                           function's secret on wysker-watch-dev (a test
-//                           value is fine; Resend itself is never involved
-//                           in these tests).
+//   RESEND_WEBHOOK_SECRET - must match the function's own secret. CI makes a
+//                           random one per run; by hand, dev's test value.
+//                           Resend itself is never involved.
 //
 // A caveat on the last test ('a suppressed recipient stays suppressed
 // until cleared'): it calls send-email and clear-email-suppression over
@@ -21,18 +20,10 @@
 // auth check decodes a `role` claim off the token, which the opaque
 // sb_secret_... key format (used for SUPABASE_SERVICE_ROLE_KEY everywhere
 // else) can't provide — only a legacy-JWT-format service_role key works.
-// wysker-watch-dev still has legacy JWT-based anon/service_role keys
-// available (Supabase's dashboard flags them deprecated in favor of
-// publishable/secret keys, but they still work), so ci.yml wires this
-// one test's SUPABASE_SERVICE_ROLE_KEY to a dedicated `DEV_LEGACY_JWT_SECRET`
-// GitHub secret holding that legacy service_role JWT, instead of
-// `secrets.sb_secret`. Note: an earlier attempt at this (2026-07-31) briefly
-// broke every admin-client call in this file with "Invalid API key" — the
-// secret had been populated with the project's JWT *signing secret*
-// (found under Supabase dashboard Settings > API > JWT Signing Keys, a raw
-// opaque string) rather than the actual service_role key/JWT (found under
-// the Legacy API Keys section, a three-segment `eyJ...` token). If this
-// starts failing that way again, that mix-up is the first thing to check.
+// CI's throwaway backend gives one. To run this file by hand against dev,
+// set SUPABASE_SERVICE_ROLE_KEY to dev's legacy service_role key (Supabase
+// dashboard, Legacy API Keys: a three-segment `eyJ...` token, not the JWT
+// signing secret, which fails with "Invalid API key").
 //
 // Run: deno test --allow-net --allow-env supabase/functions/resend-webhook/index.test.ts
 

@@ -12,10 +12,8 @@
 // Supabase Auth limits sign-ins and link redemptions per IP, so each test
 // makes at most one or two accounts and sessions.
 //
-// The first test calls the deployed sign-up function, which sends a real
-// email to a synthetic address. Like sign-up/index.test.ts it is
-// local-only (planning decision 9) and skipped in CI; the test after it
-// covers the same takeover in CI without sending email.
+// The first test calls the deployed sign-up function. It sends no email: the
+// address is suppressed first, as in sign-up/index.test.ts (spec 0093).
 //
 // Run: deno test --allow-net --allow-env --node-modules-dir=none supabase/functions/finish-account-setup/index.test.ts
 
@@ -24,16 +22,18 @@ import { createClient, type Session } from 'jsr:@supabase/supabase-js@2.119.2';
 import {
   adminClient,
   callFunction,
+  clearSignupRateLimits,
   createScratchUser,
   deleteScratchUser,
+  forgetScratchEmail,
   functionsUrl,
   requireEnv,
+  suppressEmail,
 } from '../_shared/testHelpers.ts';
 import { PRIVACY_VERSION, TOS_VERSION } from '../_shared/legalVersions.ts';
 import { MAX_PASSWORD_LENGTH, PASSWORD_BREACHED_ERROR, PASSWORD_LENGTH_ERROR } from '../_shared/passwordPolicy.ts';
 
 const GENERIC_ERROR = 'Something went wrong. Please try again.';
-const IN_CI = Deno.env.get('CI') === 'true';
 
 let scratchCounter = 0;
 function scratchEmail(label: string): string {
@@ -118,13 +118,15 @@ async function isConfirmed(userId: string): Promise<boolean> {
 
 Deno.test({
   name: 'finish-account-setup: sign-up with password A, the inbox owner finishes with B: only B works (AC2, AC3)',
-  ignore: IN_CI,
   fn: async () => {
     const email = scratchEmail('takeover-signup');
     const passwordA = freshPassword();
     const passwordB = freshPassword();
     const admin = adminClient();
     let userId: string | null = null;
+    // No real email: the address is suppressed before sign-up runs.
+    await clearSignupRateLimits();
+    await suppressEmail(email);
     try {
       // An old cached sign-up page, filled in by someone who doesn't own
       // the inbox, still sends a password.
@@ -161,7 +163,7 @@ Deno.test({
       assertEquals(await passwordWorks(email, passwordB), true);
       assertEquals(await isConfirmed(userId), true);
     } finally {
-      await admin.from('email_logs').delete().eq('recipient_email', email);
+      await forgetScratchEmail(email);
       if (userId) await deleteScratchUser(userId);
     }
   },
@@ -169,7 +171,7 @@ Deno.test({
 
 Deno.test('finish-account-setup: an older unconfirmed account made with password A, finished with B: only B works (AC3)', async () => {
   // Accounts made before spec 0086 were created with the sign-up form's
-  // password and left unconfirmed. CI-safe version of the test above: no
+  // password and left unconfirmed. Needs no sign-up call, so no
   // email is sent.
   const email = scratchEmail('takeover-old-account');
   const passwordA = freshPassword();

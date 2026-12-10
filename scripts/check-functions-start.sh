@@ -12,6 +12,11 @@
 # 2026-11-21 (a broken @sentry/deno release), and no test noticed.
 #
 # It proves each function STARTS, not that it works.
+#
+# Local runtime only (spec 0093, a 127.0.0.1/localhost address): it may not
+# send that header, so a 200 whose body is exactly "ok" also counts. Every
+# function answers OPTIONS with that body from its own code; a gateway's own
+# preflight reply is empty. Hosted projects still require the header.
 # No login or key needed: OPTIONS passes the gateway's JWT check.
 #
 # Usage: scripts/check-functions-start.sh https://<project-ref>.supabase.co
@@ -23,6 +28,18 @@ BASE_URL="${1:?Usage: $0 https://<project-ref>.supabase.co}"
 BASE_URL="${BASE_URL%/}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FUNCTIONS_DIR="$SCRIPT_DIR/../supabase/functions"
+
+local_runtime=""
+max_time=20
+case "$BASE_URL" in
+  http://127.0.0.1:*|http://localhost:*)
+    local_runtime=1
+    # A function's first local start downloads its libraries.
+    max_time=120
+    ;;
+esac
+body_file="$(mktemp)"
+trap 'rm -f "$body_file"' EXIT
 
 # The list of functions comes from the folder, so a new function is covered
 # without editing this script.
@@ -45,9 +62,14 @@ for name in "${functions[@]}"; do
   # Up to 3 tries, so one slow cold start or network blip isn't reported
   # as a crash. A real startup crash fails every time.
   for attempt in 1 2 3; do
-    headers="$(curl -s -D - -o /dev/null --max-time 20 -X OPTIONS "$BASE_URL/functions/v1/$name" || true)"
+    : > "$body_file"
+    headers="$(curl -s -D - -o "$body_file" --max-time "$max_time" -X OPTIONS "$BASE_URL/functions/v1/$name" || true)"
     status="$(printf '%s' "$headers" | awk 'toupper($1) ~ /^HTTP/ {code=$2} END {print code}')"
     if [[ "$status" == "200" ]] && printf '%s' "$headers" | grep -qi '^x-deno-execution-id:'; then
+      result="ok"
+      break
+    fi
+    if [[ -n "$local_runtime" && "$status" == "200" && "$(cat "$body_file")" == "ok" ]]; then
       result="ok"
       break
     fi
