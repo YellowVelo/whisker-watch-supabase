@@ -228,17 +228,30 @@ function must<T>(label: string, result: { data: T; error: { message: string } | 
   return result.data as NonNullable<T>;
 }
 
-export async function buildRealisticHousehold(label = 'household'): Promise<RealisticHousehold> {
+// `existing` reuses already signed-in users for those roles (a test that
+// deletes the owner and rebuilds, spec 0094). The result's `users`, which
+// cleanupHousehold() deletes, then holds only the users created here.
+export async function buildRealisticHousehold(
+  label = 'household',
+  existing: Partial<Pick<RealisticHousehold, 'coOwnerA' | 'coOwnerB' | 'sitter' | 'stranger'>> = {},
+): Promise<RealisticHousehold> {
   const partial: PartialHousehold = { users: [] };
   try {
     // allSettled, so a failed sign-in still lets the others be deleted.
+    const roles = [
+      ['owner', undefined],
+      ['coowner-a', existing.coOwnerA],
+      ['coowner-b', existing.coOwnerB],
+      ['sitter', existing.sitter],
+      ['stranger', existing.stranger],
+    ] as const;
     const settled = await Promise.allSettled(
-      ['owner', 'coowner-a', 'coowner-b', 'sitter', 'stranger'].map((role) => createScratchUser(`${label}-${role}`)),
+      roles.map(([role, user]) => user ? Promise.resolve(user) : createScratchUser(`${label}-${role}`)),
     );
-    partial.users = settled.flatMap((s) => (s.status === 'fulfilled' ? [s.value] : []));
+    partial.users = settled.flatMap((s, i) => (s.status === 'fulfilled' && !roles[i][1] ? [s.value] : []));
     const failed = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
     if (failed) throw failed.reason;
-    const [owner, coOwnerA, coOwnerB, sitter, stranger] = partial.users;
+    const [owner, coOwnerA, coOwnerB, sitter, stranger] = settled.map((s) => (s as PromiseFulfilledResult<ScratchUser>).value);
     Object.assign(partial, { owner, coOwnerA, coOwnerB, sitter, stranger });
     const o = owner.client;
     const today = utcToday();

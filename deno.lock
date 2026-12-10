@@ -15,7 +15,8 @@
     "npm:@supabase/realtime-js@2.119.2": "2.119.2",
     "npm:@supabase/storage-js@2.110.7": "2.110.7",
     "npm:@supabase/storage-js@2.119.2": "2.119.2",
-    "npm:pdf-lib@1.17.1": "1.17.1"
+    "npm:pdf-lib@1.17.1": "1.17.1",
+    "npm:postgres@3.4.7": "3.4.7"
   },
   "jsr": {
     "@std/encoding@1.0.11": {
@@ -173,6 +174,9 @@
         "pako",
         "tslib@1.14.1"
       ]
+    },
+    "postgres@3.4.7": {
+      "integrity": "sha512-Jtc2612XINuBjIl/QTWsV5UvE8UHuNblcO3vVADSrKsrc6RqGX6lOW1cEo3CM2v0XG4Nat8nI+YM7/f26VxXLw=="
     },
     "tslib@1.14.1": {
       "integrity": "sha512-Xni35NKzjgMrwevysHTCArtLDpPvye8zV/0E4EyYn43P7/7qvQwPh9BGkHewbMulVntbigmcT7rdX3BNo9wRJg=="
