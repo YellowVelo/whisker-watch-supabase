@@ -7,19 +7,21 @@ Run the governed SDLC loop for the spec at: $ARGUMENTS
 
 Follow `docs/foundation/0011 SDLC Governance.md` and `CLAUDE.md`. You are the orchestrator: subagents can't start other subagents, so you call each one yourself. Never review code yourself in place of the independent reviewer, and never skip it. Since 2026-12-09 the reviewer is **Codex CLI**, run read-only (see `0011` → Review loop); the `code-reviewer` agent is only the fallback, used with Lynn's OK.
 
+0. **Work in your own worktree** (spec 0093), never in the shared main folder `C:\dev\whisker-watch-supabase`. If this session is in the main folder, move to a worktree on the session's branch before changing anything. A new worktree gets `npm ci`, `.env` and `.env.playwright` before any work (Claude Code copies the two files via `.worktreeinclude`; if either is missing, copy it from the main folder without opening or printing it). Note the worktree path and branch: every `builder` and `qa-tester` call gets both, and your own commits (docs included) are made there too.
+
 1. **Check the spec.** It exists, its Status line says Approved, its acceptance criteria are testable, and any user-facing copy is marked approved by Lynn. Make sure the spec file is already pushed on this branch (so its number is visibly taken). If anything is missing, stop and tell Lynn what, in plain language.
 
 2. **Plan.** Call `planner` with the spec path. Show Lynn a short version of the task list. If there are open questions, stop and wait for her answers. (PROTECTED tasks don't stop here — they stop before merge, step 8.)
 
 3. **For each task, in order:**
    a. Note the current commit as the task's base (`git rev-parse HEAD`).
-   b. Call `builder` with only that task, the spec path, and the base commit.
+   b. Call `builder` with only that task, the spec path, the base commit, and the expected worktree path and branch.
    c. If the task changed any `.jsx` file, run the `design-system-check` skill on those files. Treat its findings like reviewer findings for step 3e.
    d. Run Codex read-only on the exact SHA (`codex review --commit <SHA>` or `codex exec -s read-only -o <file>`). Give it only the spec path, the commit range `<base>..<SHA>`, NORMAL/PROTECTED, and the checklist in `.claude/agents/code-reviewer.md`. Do **not** pass the builder's summary or reasoning.
-   e. Decide on each finding: accepted, rejected or deferred (triage rule), with a reason, and record it against the spec, PR and SHA. Call a fresh `builder` with only the accepted findings and the spec, then have Codex re-check material fixes (security, data integrity, functional) on the new SHA. At most two fix rounds; a material disagreement that survives goes to Lynn.
+   e. Decide on each finding: accepted, rejected or deferred (triage rule), with a reason, and record it against the spec, PR and SHA. Call a fresh `builder` with only the accepted findings, the spec, and the expected worktree path and branch, then have Codex re-check material fixes (security, data integrity, functional) on the new SHA. At most two fix rounds; a material disagreement that survives goes to Lynn.
    f. Keep each PROTECTED task's Access summary for step 8.
 
-4. **QA.** Call `qa-tester` with the spec, the full branch range, and every reviewer Unverified list. If it reports a bug, go back to step 3 for the affected task.
+4. **QA.** Call `qa-tester` with the spec, the full branch range, every reviewer Unverified list, and the expected worktree path and branch. If it reports a bug, go back to step 3 for the affected task.
 
 5. **Final review.** QA and fixes added commits, so run Codex on the whole branch range at the final SHA against the spec. The merge needs this PASS on the final commit.
 

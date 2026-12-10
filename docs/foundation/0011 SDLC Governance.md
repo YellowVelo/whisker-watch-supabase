@@ -105,6 +105,7 @@ Lynn's merge approvals don't change.
 ## Branches and scope
 
 - One branch per session, as `CLAUDE.md` says; a branch may hold several specs or fixes. Each planned task is one or more commits on it, so the reviewer reviews that task's commit range.
+- **One worktree per session (spec 0093).** Every session that changes anything on a branch works in its own worktree (a separate copy of the project folder with its own branch), never in the shared main folder `C:\dev\whisker-watch-supabase`. A new worktree gets `npm ci`, `.env` and `.env.playwright` before any work. The orchestrator passes the builder and QA agents the expected worktree path and branch; before any commit the agent checks `git rev-parse --show-toplevel`, the branch name, and that `git rev-parse --git-dir` differs from `--git-common-dir` (compared as absolute paths), and stops on any mismatch.
 - Small tasks, each traced to a spec acceptance criterion.
 - Agents stop and ask when: the spec is ambiguous, the work needs a decision the spec doesn't make, a PROTECTED change might not be safe, or a finding survives two fix rounds.
 
