@@ -136,3 +136,8 @@ None. No UI.
 1. **If production has no test-account files,** will you add two as test1@ on the live site? *Recommended: yes.* The alternative is using the shared demo photos, which are not test-account files and so would not meet D5.
 2. **Empty the scratch project after every drill?** *Recommended: yes.* Cost: you can no longer browse the restored data afterwards; the record holds the counts instead.
 3. **Delete the old photo-backup run logs from GitHub?** *Recommended: yes, once the fix is merged.* It cannot be undone and removes that run history; the backups themselves are not touched.
+
+## Decisions made during planning (Lynn, 2026-12-10: "Yes, both")
+
+1. **Deleted-file recovery (FR9, AC6)** is required for this proof run. A scheduled quarterly run that finds no deleted test file reports "none available" and still passes (backups keep deleted files only 30 days).
+2. **The photo-backup log fix (FR1)** ships first in its own small PR, with Lynn's OK to merge, ahead of the drills. This changes "merge nothing yet" in the run order.
