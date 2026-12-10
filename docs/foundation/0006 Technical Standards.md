@@ -275,7 +275,20 @@ Exit codes: `0` clean, `1` differences or a broken rule, `2` a project couldn't 
 
 `supabase/tests/function_permissions.test.ts` checks every function's group on dev in CI. When you add a function, add it to that file's lists and to the right group in migration `0059`'s pattern.
 
-**When unmerged changes may go on dev (spec 0093).** Only for browser tests or Lynn's phone testing. Never to get CI to pass: CI tests the commit's own backend. Before pushing, run `supabase migration list` (stop if another session's unmerged migration is there), write the reverse change (for a migration, SQL that undoes it) and commit it on the same branch, outside `supabase/migrations/`. If the work is dropped, put dev back before the branch is deleted.
+**Commands against dev: always name the project (spec 0093).** The CLI's saved link can point at staging or prod, so never run a bare `supabase db push`, `migration list`, `migration repair` or `db query`. In CLI 2.109.1 those four have no `--project-ref`, so they go through a temporary folder linked to dev (the repo's own link isn't touched). From the repo root, in one Git Bash shell:
+
+```bash
+unset SUPABASE_PROJECT_ID   # if set, it overrides the folder's link
+DEVLINK=$(mktemp -d)
+git archive HEAD supabase/migrations | tar -x -C "$DEVLINK"   # committed files only
+: > "$DEVLINK/supabase/config.toml"
+supabase link --project-ref rebvizgpchpzjpoohjrd --workdir "$DEVLINK"
+cat "$DEVLINK/supabase/.temp/project-ref"   # must print rebvizgpchpzjpoohjrd; if not, stop
+```
+
+Every one of those four commands then ends in `--linked --workdir "$DEVLINK"`. Delete the folder afterwards (`rm -rf "$DEVLINK"`). `functions deploy` and `functions delete` take `--project-ref rebvizgpchpzjpoohjrd` directly.
+
+**When unmerged changes may go on dev (spec 0093).** Only for browser tests or Lynn's phone testing. Never to get CI to pass: CI tests the commit's own backend. Before pushing, write the reverse change (for a migration, SQL that undoes it) and commit it on the same branch, outside `supabase/migrations/`. Then set up the folder above and run `supabase migration list --linked --workdir "$DEVLINK"` (stop if dev has a migration from another session's unmerged branch). Push a migration with `supabase db push --linked --workdir "$DEVLINK"` (add `--dry-run` first to see what it will apply), or a function with `supabase functions deploy <name> --project-ref rebvizgpchpzjpoohjrd`. If the work is dropped, put dev back before the branch is deleted.
 
 **Does dev match `main`? (spec 0093).** Run `node scripts/dev-state/report.mjs`. It's read-only (its own temp link folder). It compares dev's applied migrations with the migration files on `origin/main`, and each deployed function's version, fingerprint and `verify_jwt` with the last recorded release in `docs/testing/release-evidence/dev-release.json`. Exit codes: `0` matches, `1` doesn't match, `2` couldn't check, `3` bad option, `4` no release recorded (never counts as a match). It doesn't see hand edits to the database, secrets or dashboard settings.
 
@@ -283,8 +296,8 @@ Exit codes: `0` clean, `1` differences or a broken rule, `2` a project couldn't 
 
 **Put dev back.** Run the report, then fix what it lists:
 
-1. **A migration on dev that isn't on `main`:** check it isn't another open branch's work. Link a temporary folder to dev (`mkdir -p <temp>/supabase`, an empty `<temp>/supabase/config.toml`, `supabase link --project-ref rebvizgpchpzjpoohjrd --workdir <temp>`), run its reverse SQL (`supabase db query --linked -f <reverse.sql> --workdir <temp>`), then `supabase migration repair --status reverted <number> --linked --workdir <temp>`. With no reverse change written, stop and ask Lynn.
-2. **A migration on `main` that isn't on dev:** from the `main` checkout, `supabase db push` to dev (see "Migration history intentionally diverges" below before using `--include-all`).
+1. **A migration on dev that isn't on `main`:** check it isn't another open branch's work. Set up the folder above, run its reverse SQL (`supabase db query -f "$PWD/<path to reverse.sql>" --linked --workdir "$DEVLINK"`), then `supabase migration repair --status reverted <number> --linked --workdir "$DEVLINK"`. With no reverse change written, stop and ask Lynn.
+2. **A migration on `main` that isn't on dev:** set up the folder above, but fill it from `main` (`git fetch origin main`, then `git archive origin/main supabase/migrations` in place of the `HEAD` line), and run `supabase db push --linked --workdir "$DEVLINK"` (see "Migration history intentionally diverges" below before adding `--include-all`).
 3. **An extra function:** if it came from dropped work, `supabase functions delete <name> --project-ref rebvizgpchpzjpoohjrd`.
 4. **A missing or changed function:** do "Record a release to dev" above.
 5. Run the report again; it must exit 0.
