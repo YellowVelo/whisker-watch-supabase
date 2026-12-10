@@ -444,3 +444,234 @@ describe('restore drill: files', () => {
     expect(script).not.toMatch(/^\s*set -[a-z]*x/m);
   });
 });
+
+// Spec 0094 (FR2, AC2): the real scripts/restore-wipe.sh against stand-in psql
+// and curl.
+const WIPE = slashes(path.resolve(HERE, '../restore-wipe.sh'));
+const API_URL = `https://${REF}.supabase.co`;
+const KEY = 'sb_secret_do-not-print';
+
+const WIPE_STUB = `#!/usr/bin/env bash
+tool="\${0##*/}"
+args=$(printf '%s ' "$@" | tr '\\n' ' ')
+printf '%s %s\\n' "$tool" "$args" >>"$STUB_DIR/calls.log"
+
+if [ "$tool" = "\${FAIL_TOOL:-}" ] && [[ "$args" == *"\${FAIL_MATCH:-}"* ]]; then
+  cat "$STUB_DIR/noise"
+  cat "$STUB_DIR/noise" >&2
+  exit "\${FAIL_CODE:-1}"
+fi
+
+cat "$STUB_DIR/noise" >&2
+if [ "$tool" = curl ]; then
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -H) [[ "$2" == @* ]] && cp "\${2#@}" "$STUB_DIR/headers.sent" ;;
+      --data-binary) cat "\${2#@}" >>"$STUB_DIR/bodies"; echo >>"$STUB_DIR/bodies" ;;
+    esac
+    shift
+  done
+  cat "$STUB_DIR/noise"
+  exit 0
+fi
+case "$args" in
+  *to_jsonb*) cat "$STUB_DIR/files" ;;
+  *query_to_xml*) cat "$STUB_DIR/left" ;;
+  *) cat "$STUB_DIR/noise" ;;
+esac
+exit 0
+`;
+
+const EMPTY = ['auth.users|0', 'auth.audit_log_entries|0', 'public.pets|0', 'storage.objects|0'];
+
+const fileLines = (count, bucket = 'uploads') =>
+  Array.from(
+    { length: count },
+    (_, i) => `${bucket}\t"3f2a1111-account/leaked-photo-${i}.jpg"`,
+  );
+
+function runWipe({ env = {}, files = [], left = EMPTY } = {}) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-wipe-'));
+  made.push(bin);
+  for (const tool of ['psql', 'curl']) {
+    fs.writeFileSync(path.join(bin, tool), WIPE_STUB, { mode: 0o755 });
+  }
+  const write = (name, lines) =>
+    fs.writeFileSync(path.join(bin, name), lines.map((line) => `${line}\n`).join(''));
+  write('noise', [NOISE, KEY]);
+  write('files', files);
+  write('left', left);
+
+  const run = spawnSync(
+    BASH,
+    ['-c', 'PATH="$(cd "$1" && pwd):$PATH" exec bash "$2"', '_', slashes(bin), WIPE],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...NO_PG_ENV,
+        STUB_DIR: slashes(bin),
+        RESTORE_TEST_DB_URL: DB_URL,
+        RESTORE_TEST_ALLOW_TARGET: REF,
+        SCRATCH_SUPABASE_URL: API_URL,
+        SCRATCH_SUPABASE_SECRET_KEY: KEY,
+        ...env,
+      },
+    },
+  );
+  const read = (name) => {
+    const file = path.join(bin, name);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  };
+  return {
+    status: run.status,
+    stderr: run.stderr,
+    log: `${run.stdout}\n${run.stderr}`,
+    calls: read('calls.log').split('\n').filter(Boolean),
+    bodies: read('bodies').split('\n').filter(Boolean).map((line) => JSON.parse(line)),
+    headers: read('headers.sent'),
+  };
+}
+
+function expectCleanLog(log) {
+  expectNoLeaks(log);
+  for (const secret of [KEY, 'leaked-photo', '3f2a1111']) expect(log).not.toContain(secret);
+}
+
+// Every wiping step, in order, ending with the check.
+const WIPE_STEPS = [
+  'cron.unschedule',
+  'to_jsonb(name)',
+  'CREATE SCHEMA IF NOT EXISTS public',
+  'restore/reset-public.sql',
+  'DELETE FROM auth.%I',
+  'query_to_xml',
+];
+
+describe('restore wipe: a passing run', () => {
+  it('works on an empty project without a URL or key', () => {
+    const wipe = runWipe({ env: { SCRATCH_SUPABASE_URL: '', SCRATCH_SUPABASE_SECRET_KEY: '' } });
+    expect(wipe.stderr).toBe('');
+    expect(wipe.status).toBe(0);
+    for (const line of ['Files found: 0', 'Users: 0', 'Pets: 0', 'Files: 0']) {
+      expect(wipe.log).toContain(`${line}\n`);
+    }
+    expect(wipe.log).toContain('Auth data tables checked: 2\n');
+    expect(wipe.log).toContain('== Wipe complete ==');
+    expect(wipe.calls.filter((c) => c.startsWith('curl'))).toEqual([]);
+    expectCleanLog(wipe.log);
+  }, timeout);
+
+  it('runs every step in order and keeps what the next drill needs', () => {
+    const { calls } = runWipe();
+    const order = WIPE_STEPS.map((step) => calls.findIndex((c) => c.includes(step)));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    const emptying = calls.find((c) => c.includes('DELETE FROM auth.%I'));
+    expect(emptying).toContain("tablename <> 'schema_migrations'");
+    expect(calls.join('\n')).not.toMatch(/deploy_markers|DELETE FROM storage|TRUNCATE/i);
+  }, timeout);
+
+  it('deletes files through the Storage API, 100 at a time, per bucket', () => {
+    const wipe = runWipe({ files: [...fileLines(2, 'other'), ...fileLines(250)] });
+    expect(wipe.status).toBe(0);
+    expect(wipe.log).toContain('Files found: 252\n');
+    const sent = wipe.calls.filter((c) => c.startsWith('curl'));
+    expect(sent.map((c) => c.trim().split(' ').pop())).toEqual([
+      `${API_URL}/storage/v1/object/other`,
+      `${API_URL}/storage/v1/object/uploads`,
+      `${API_URL}/storage/v1/object/uploads`,
+      `${API_URL}/storage/v1/object/uploads`,
+    ]);
+    expect(wipe.bodies.map((body) => body.prefixes.length)).toEqual([2, 100, 100, 50]);
+    expect(new Set(wipe.bodies.slice(1).flatMap((body) => body.prefixes)).size).toBe(250);
+    // The key reaches the request, but through a file, never the command line.
+    expect(wipe.headers).toContain(`apikey: ${KEY}`);
+    expect(wipe.calls.join('\n')).not.toContain(KEY);
+    expectCleanLog(wipe.log);
+  }, timeout);
+});
+
+describe('restore wipe: failures', () => {
+  it.each([
+    ['users', 'auth.users|2'],
+    ['audit log rows', 'auth.audit_log_entries|7'],
+    ['pets', 'public.pets|1'],
+    ['files', 'storage.objects|3'],
+  ])('fails when %s are left behind', (_label, line) => {
+    const [name, count] = line.split('|');
+    const left = EMPTY.map((row) => (row.startsWith(`${name}|`) ? line : row));
+    const wipe = runWipe({ left });
+    expect(wipe.status).toBe(1);
+    expect(wipe.stderr).toContain(`Left behind: ${name} has ${count} rows`);
+    expect(wipe.log).not.toContain('Wipe complete');
+    expectCleanLog(wipe.log);
+  }, timeout);
+
+  it.each([
+    ['nothing', []],
+    ['only auth tables', ['auth.users|0']],
+    ['something that is not a count', [...EMPTY, 'owner.leak@example.com']],
+  ])('fails when the check returns %s', (_label, left) => {
+    const wipe = runWipe({ left });
+    expect(wipe.status).toBe(1);
+    expect(wipe.log).not.toContain('Wipe complete');
+    expectCleanLog(wipe.log);
+  }, timeout);
+
+  it.each(['SCRATCH_SUPABASE_SECRET_KEY', 'SCRATCH_SUPABASE_URL'])(
+    'fails when there are files and no %s, and still wipes the database',
+    (name) => {
+      const wipe = runWipe({ env: { [name]: '' }, files: fileLines(1) });
+      expect(wipe.status).toBe(1);
+      expect(wipe.stderr).toContain('are needed while files remain');
+      expect(wipe.calls.filter((c) => c.startsWith('curl'))).toEqual([]);
+      for (const step of WIPE_STEPS) expect(wipe.calls.join('\n')).toContain(step);
+      expectCleanLog(wipe.log);
+    },
+    timeout,
+  );
+
+  it.each([
+    ['Unscheduling database jobs', 'psql', 'cron.unschedule'],
+    ['Listing files', 'psql', 'to_jsonb'],
+    ['Deleting files', 'curl', ''],
+    ['Restoring a missing public schema', 'psql', 'CREATE SCHEMA'],
+    ['Resetting public schema', 'psql', 'reset-public.sql'],
+    ['Emptying auth tables', 'psql', 'DELETE FROM auth'],
+    ['Checking nothing is left', 'psql', 'query_to_xml'],
+  ])('carries on and exits non-zero when "%s" fails', (step, tool, match) => {
+    const wipe = runWipe({
+      env: { FAIL_TOOL: tool, FAIL_MATCH: match, FAIL_CODE: '3' },
+      files: fileLines(1),
+    });
+    expect(wipe.status).toBe(1);
+    expect(wipe.stderr).toContain(`FAILED: step="${step}" exit=3 class=`);
+    for (const later of WIPE_STEPS) expect(wipe.calls.join('\n')).toContain(later);
+    expectCleanLog(wipe.log);
+  }, timeout);
+});
+
+describe('restore wipe: target guard', () => {
+  it.each([
+    ['another database', { RESTORE_TEST_DB_URL: DB_URL.replace(REF, 'otherrefabcdefghijkl') }],
+    ['no allowed target', { RESTORE_TEST_ALLOW_TARGET: '' }],
+    ['another project URL', { SCRATCH_SUPABASE_URL: 'https://otherrefabcdefghijkl.supabase.co' }],
+    ['a lookalike URL', { SCRATCH_SUPABASE_URL: `${API_URL}.attacker.example` }],
+    ['a database string as the project URL', { SCRATCH_SUPABASE_URL: DB_URL }],
+  ])('refuses %s before running any tool', (_label, env) => {
+    const wipe = runWipe({ env, files: fileLines(1) });
+    expect(wipe.status).toBe(1);
+    expect(wipe.calls).toEqual([]);
+    expect(wipe.log).not.toContain('otherref');
+    expect(wipe.log).not.toContain('attacker');
+    expectCleanLog(wipe.log);
+  }, timeout);
+
+  it('never calls a tool outside quiet(), and never traces commands', () => {
+    const script = fs.readFileSync(path.resolve(HERE, '../restore-wipe.sh'), 'utf8');
+    expect(script).not.toMatch(/^\s*(psql|curl)\s/m);
+    expect(script).not.toMatch(/\$\((psql|curl)\s/);
+    expect(script).not.toMatch(/^\s*set -[a-z]*x/m);
+  });
+});
