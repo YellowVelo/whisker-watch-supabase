@@ -116,3 +116,5 @@ None.
 ## Open Questions
 
 1. If `main` changes after a PR's tests pass, should GitHub require a re-test before merge? **Decided: yes** (Lynn, 2026-12-09). It's one GitHub setting, turned on once this ships. The cost is an extra wait of about 20 minutes when two PRs are open at once.
+2. Where is the last release to dev recorded (FR9)? **Decided** (Lynn, 2026-12-09): a small file in the project, saved with the release evidence and updated in the next pull request.
+3. When may unmerged changes be put on dev (FR8)? **Decided** (Lynn, 2026-12-09): only for browser tests or Lynn's phone testing, with the undo written first, and dev put back if the work is dropped.
