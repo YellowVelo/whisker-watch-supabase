@@ -103,6 +103,54 @@ SKIPPED=$(($(wc -l <"$RESTORE_LIST.full") - $(wc -l <"$RESTORE_LIST")))
 echo "Left out $SKIPPED retired-table data entries (migration 0061)"
 awk '$4 == "TABLE" && $5 == "DATA" {print $7}' "$RESTORE_LIST" >>"$KNOWN_TABLES"
 
+# The numbers the restore has to match come from the backup file itself, not
+# from production (spec 0094, FR4). One "<schema>.<table>|<rows>" line for
+# every table the backup has data for, empty ones included. Left out: auth's
+# own migration record and the three retired tables (already off the list).
+# Counted before anything is wiped, so a bad backup stops the drill early.
+echo "== Counting rows in the backup =="
+EXPECTED="$QUIET_DIR/expected"
+ONE_ENTRY="$QUIET_DIR/one.list"
+: >"$EXPECTED"
+
+# One row is one line between "COPY ... FROM stdin;" and "\.": the text format
+# writes a newline or backslash inside a value as \n or \\. The rows go
+# straight from pg_restore into awk, never to the log or a file. Anything but
+# exactly one complete COPY block is a failure, not a count of 0.
+count_backup_rows() {
+  pg_restore -a -L "$ONE_ENTRY" -f - "$DUMP_FILE" | awk '
+    { sub(/\r$/, "") }
+    inside && $0 == "\\." { inside = 0; ended++; next }
+    inside { rows++; next }
+    /^COPY .+ FROM stdin;$/ { inside = 1; started++ }
+    END { if (started != 1 || ended != 1 || inside) exit 1; print rows + 0 }'
+}
+
+while read -r -u 3 ID CATALOG OID KIND1 KIND2 SCHEMA TABLE OWNER EXTRA; do
+  [ "$KIND1 $KIND2" = "TABLE DATA" ] || continue
+  [ "$SCHEMA.$TABLE" != "auth.schema_migrations" ] || continue
+  if ! [[ "$SCHEMA" =~ ^(public|auth)$ && "$TABLE" =~ ^[a-z_][a-z0-9_]*$ && -n "$OWNER" && -z "$EXTRA" ]]; then
+    echo "The backup lists table data in an unexpected form; refusing to continue." >&2
+    exit 1
+  fi
+  echo "$ID $CATALOG $OID $KIND1 $KIND2 $SCHEMA $TABLE $OWNER" >"$ONE_ENTRY"
+  quiet "Counting backup rows for $SCHEMA.$TABLE" count_backup_rows
+  echo "$SCHEMA.$TABLE|$(tr -d '[:space:]' <"$QUIET_DIR/out")" >>"$EXPECTED"
+done 3<"$RESTORE_LIST"
+
+if [ ! -s "$EXPECTED" ]; then
+  echo "The backup lists no table data — treating this as a failed drill." >&2
+  exit 1
+fi
+for TABLE in public.profiles public.pets public.daily_check_ins auth.users; do
+  ROWS=$(awk -F'|' -v table="$TABLE" '$1 == table { print $2 }' "$EXPECTED")
+  if ! [[ "$ROWS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "$TABLE is missing or empty in the backup — treating this as a failed drill." >&2
+    exit 1
+  fi
+done
+echo "Tables to match: $(($(wc -l <"$EXPECTED")))"
+
 echo "== Resetting public schema =="
 # Makes this drill safely rerunnable against the same scratch project:
 # "postgres" owns public (unlike auth/storage/realtime), so this is a
@@ -258,22 +306,75 @@ quiet "Restoring data" pg_restore --data-only --no-owner --no-acl \
 echo "== Reinstating handle_new_user =="
 sql "Reinstating handle_new_user" -f "$SAVED_FUNCTION"
 
-echo "== Verifying restored data (row-count sanity check) =="
-# Non-empty check, not a fixed-count match: catches a restore that
-# completed without error but silently restored nothing. Doesn't compare
-# against a prior run's counts, so normal data growth never trips it.
-for TABLE in profiles pets daily_check_ins; do
-  sql "Counting $TABLE" -t -A -c "SELECT count(*) FROM public.$TABLE;"
-  COUNT=$(tr -d '[:space:]' <"$QUIET_DIR/out")
-  if ! [[ "$COUNT" =~ ^[0-9]+$ ]]; then
-    echo "public.$TABLE: the count was not a number — treating this as a failed drill." >&2
-    exit 1
+# Every table in the backup must hold exactly as many rows as the file does
+# (spec 0094, FR4, AC3). Database jobs are already unscheduled, and the one
+# trigger that adds rows during a load (handle_new_user) was paused.
+echo "== Comparing row counts with the backup =="
+COUNT_SQL=""
+while IFS='|' read -r TABLE ROWS; do
+  COUNT_SQL+="${COUNT_SQL:+ UNION ALL }SELECT '$TABLE|' || count(*) FROM ${TABLE%%.*}.\"${TABLE#*.}\""
+done <"$EXPECTED"
+sql "Counting restored rows" -t -A -c "$COUNT_SQL;"
+RESTORED="$QUIET_DIR/restored"
+tr -d '\r' <"$QUIET_DIR/out" >"$RESTORED"
+
+WRONG=0
+while IFS='|' read -r TABLE ROWS; do
+  FOUND=$(awk -F'|' -v table="$TABLE" '$1 == table { print $2 }' "$RESTORED")
+  if ! [[ "$FOUND" =~ ^[0-9]+$ ]]; then
+    echo "$TABLE: the restored count was missing or not a number" >&2
+    WRONG=$((WRONG + 1))
+  elif [ "$FOUND" != "$ROWS" ]; then
+    echo "$TABLE: MISMATCH, backup $ROWS rows, restored $FOUND" >&2
+    WRONG=$((WRONG + 1))
+  else
+    echo "$TABLE: $ROWS rows, same as the backup"
   fi
-  echo "public.$TABLE: $COUNT rows"
-  if [ "$COUNT" -eq 0 ]; then
-    echo "public.$TABLE is empty after restore — treating this as a failed drill." >&2
-    exit 1
+done <"$EXPECTED"
+if [ "$WRONG" -ne 0 ]; then
+  echo "Row counts differ in $WRONG tables — treating this as a failed drill." >&2
+  exit 1
+fi
+
+# The access rules, tried on the restored data (spec 0094, FR5, AC4). A
+# logged-out visitor is refused outright: the rules on these tables call
+# is_pet_owner() / is_pet_sitter(), which anon may not run (migrations 0059,
+# 0065). Which of the two the database names depends on the order it reads the
+# rules in, so either is the same refusal; anything else fails.
+echo "== Checking who can see the restored data =="
+sql "Checking access" -t -A -f "$SCRIPT_DIR/restore/access-check.sql"
+ACCESS="$QUIET_DIR/access"
+tr -d '\r' <"$QUIET_DIR/out" >"$ACCESS"
+
+# Only a row count or one of our function names ever reaches the log.
+access_result() {
+  local result
+  result=$(awk -F'|' -v who="$1" -v table="$2" '$1 == who && $2 == table { print $3 }' "$ACCESS")
+  [[ "$result" =~ ^(rows:[0-9]+|denied:(is_pet_owner|is_pet_sitter|other))$ ]] || result="no usable result"
+  echo "$result"
+}
+
+WRONG=0
+check_access() {
+  local label="$1" result="$2" wanted="$3"
+  if [[ "$result" =~ $wanted ]]; then
+    echo "$label: $result"
+  else
+    echo "$label: WRONG, got $result" >&2
+    WRONG=$((WRONG + 1))
   fi
+}
+for TABLE in pets daily_check_ins; do
+  TOTAL=$(access_result owner_total "$TABLE")
+  # The owner must see all of their own rows, and there must be some.
+  [[ "$TOTAL" =~ ^rows:[1-9][0-9]*$ ]] || TOTAL="rows:at least 1"
+  check_access "Owner, own public.$TABLE ($TOTAL on file)" "$(access_result owner "$TABLE")" "^$TOTAL\$"
+  check_access "Signed-in stranger, public.$TABLE" "$(access_result stranger "$TABLE")" '^rows:0$'
+  check_access "Logged-out visitor, public.$TABLE" "$(access_result logged_out "$TABLE")" '^denied:is_pet_(owner|sitter)$'
 done
+if [ "$WRONG" -ne 0 ]; then
+  echo "The access check failed — treating this as a failed drill." >&2
+  exit 1
+fi
 
 echo "== Restore test complete =="

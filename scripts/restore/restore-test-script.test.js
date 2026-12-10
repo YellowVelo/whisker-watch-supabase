@@ -1,4 +1,4 @@
-// Spec 0094 (FR1, FR3, FR6; AC1, AC3): runs the real scripts/restore-test.sh
+// Spec 0094 (FR1, FR3-FR6; AC1, AC3, AC4): runs the real scripts/restore-test.sh
 // against stand-in psql, pg_restore, gpg and aws. Every stand-in is noisy with
 // fake private data on every call, as the real tools can be; none of it may
 // reach the log. No database, R2 or network.
@@ -48,7 +48,37 @@ const TOC = [
   '4005; 0 104 TABLE DATA public profiles postgres',
   '4006; 0 105 TABLE DATA public food_logs postgres',
   '4007; 0 106 TABLE DATA public pets postgres',
+  '4008; 0 107 TABLE DATA public daily_check_ins postgres',
 ].join('\n');
+
+// What the backup file holds for each table: its rows, in COPY text format.
+// A newline or backslash inside a value is written as \n or \\, so these three
+// pets are three lines however long their notes are. The audit log is empty.
+const PET_ROWS = [
+  '1\tSecret Pet\tfirst line\\nsecond line\\r\\nthird',
+  '2\towner.leak@example.com\t\\\\.',
+  '3\t3f2a1111-account/leaked-photo.jpg\t\\N',
+];
+const DATA = {
+  'auth.users': ['1\towner.leak@example.com', '2\tSecret Pet'],
+  'auth.identities': ['1\towner.leak@example.com', '2\tSecret Pet'],
+  'auth.audit_log_entries': [],
+  'public.profiles': ['1\towner.leak@example.com', '2\tSecret Pet'],
+  'public.pets': PET_ROWS,
+  'public.daily_check_ins': ['1\tSecret Pet', '2\tSecret Pet', '3\tSecret Pet', '4\tSecret Pet'],
+};
+
+// What access-check.sql prints when the rules hold.
+const ACCESS = {
+  'owner_total|pets': 'rows:2',
+  'owner_total|daily_check_ins': 'rows:3',
+  'owner|pets': 'rows:2',
+  'owner|daily_check_ins': 'rows:3',
+  'stranger|pets': 'rows:0',
+  'stranger|daily_check_ins': 'rows:0',
+  'logged_out|pets': 'denied:is_pet_sitter',
+  'logged_out|daily_check_ins': 'denied:is_pet_owner',
+};
 
 const FUNCTION_DEF = [
   'CREATE OR REPLACE FUNCTION public.handle_new_user()',
@@ -80,11 +110,22 @@ case "$tool" in
     cat "$STUB_DIR/noise"
     while [ $# -gt 0 ]; do [ "$1" = --output ] && : >"$2"; shift; done ;;
   pg_restore)
-    if [ "$1" = -l ]; then cat "$STUB_DIR/toc"; else cat "$STUB_DIR/noise"; fi ;;
+    if [ "$1" = -l ]; then
+      cat "$STUB_DIR/toc"
+    elif [ "$1" = -a ]; then
+      # Counting: the one table named by the -L list, as pg_restore writes it.
+      read -r _ _ _ _ _ schema table _ <"$3"
+      printf -- '-- Data for Name: %s\\nSET client_encoding = 0;\\nCOPY %s.%s (id) FROM stdin;\\n' "$table" "$schema" "$table"
+      cat "$STUB_DIR/data/$schema.$table"
+      [ "$schema.$table" = "\${TRUNCATE_TABLE:-}" ] || printf '%s\\n\\n-- complete\\n' '\\.'
+    else
+      cat "$STUB_DIR/noise"
+    fi ;;
   psql)
     case "$args" in
       *pg_get_functiondef*) cat "$STUB_DIR/function-def" ;;
-      *"SELECT count(*)"*) echo 3 ;;
+      *"count(*) FROM"*) cat "$STUB_DIR/restored" ;;
+      *access-check.sql*) cat "$STUB_DIR/access" ;;
       *handle_new_user.sql*) cp "$last" "$STUB_DIR/reapplied.sql"; cat "$STUB_DIR/noise" ;;
       *) cat "$STUB_DIR/noise" ;;
     esac ;;
@@ -104,7 +145,8 @@ afterEach(() => {
   while (made.length) fs.rmSync(made.pop(), { recursive: true, force: true });
 });
 
-function runDrill({ env = {}, failStderr = '' } = {}) {
+// `restored` and `access` override single entries; null leaves one out.
+function runDrill({ env = {}, failStderr = '', toc = TOC, data = {}, restored = {}, access = {} } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-test-'));
   made.push(root);
   const bin = path.join(root, 'bin');
@@ -115,7 +157,20 @@ function runDrill({ env = {}, failStderr = '' } = {}) {
     fs.writeFileSync(path.join(bin, tool), STUB, { mode: 0o755 });
   }
   fs.writeFileSync(path.join(bin, 'noise'), `${NOISE}\n`);
-  fs.writeFileSync(path.join(bin, 'toc'), `${TOC}\n`);
+  fs.writeFileSync(path.join(bin, 'toc'), `${toc}\n`);
+  const rows = { ...DATA, ...data };
+  fs.mkdirSync(path.join(bin, 'data'));
+  for (const [table, lines] of Object.entries(rows)) {
+    fs.writeFileSync(path.join(bin, 'data', table), lines.map((line) => `${line}\n`).join(''));
+  }
+  const answers = (values) =>
+    Object.entries(values)
+      .filter(([, value]) => value !== null)
+      .map(([key, value]) => `${key}|${value}\n`)
+      .join('');
+  const counts = Object.fromEntries(Object.entries(rows).map(([table, lines]) => [table, lines.length]));
+  fs.writeFileSync(path.join(bin, 'restored'), answers({ ...counts, ...restored }));
+  fs.writeFileSync(path.join(bin, 'access'), answers({ ...ACCESS, ...access }));
   fs.writeFileSync(path.join(bin, 'function-def'), `${FUNCTION_DEF}\n`);
   fs.writeFileSync(path.join(bin, 'fail-stderr'), `${failStderr}\n`);
   fs.writeFileSync(
@@ -177,7 +232,22 @@ describe('restore drill: a passing run', () => {
     expect(drill.status).toBe(0);
     expect(drill.log).toContain('Backup file: whisker-watch-20261209-080000.dump.gpg\n');
     expect(drill.log).toContain('Backup date: 2026-12-09 (UTC)\n');
-    expect(drill.log).toContain('public.pets: 3 rows');
+    expect(drill.log).toContain('Tables to match: 6\n');
+    for (const [table, lines] of Object.entries(DATA)) {
+      expect(drill.log).toContain(`${table}: ${lines.length} rows, same as the backup\n`);
+    }
+    for (const line of [
+      'Owner, own public.pets (rows:2 on file): rows:2',
+      'Owner, own public.daily_check_ins (rows:3 on file): rows:3',
+      'Signed-in stranger, public.pets: rows:0',
+      'Signed-in stranger, public.daily_check_ins: rows:0',
+      'Logged-out visitor, public.pets: denied:is_pet_sitter',
+      'Logged-out visitor, public.daily_check_ins: denied:is_pet_owner',
+    ]) {
+      expect(drill.log).toContain(`${line}\n`);
+    }
+    expect(drill.log).not.toContain('schema_migrations:');
+    expect(drill.log).not.toContain('food_logs:');
     expect(drill.log).toContain('== Restore test complete ==');
     expect(drill.log).not.toContain('backups/');
     expectNoLeaks(drill.log);
@@ -192,6 +262,7 @@ describe('restore drill: a passing run', () => {
       return index;
     };
     const order = [
+      at('pg_restore -a -L'),
       at('restore/reset-public.sql'),
       at('DELETE FROM auth.'),
       at('-f supabase/migrations/0001_init.sql'),
@@ -201,7 +272,8 @@ describe('restore drill: a passing run', () => {
       at('RETURN NEW;'),
       at('pg_restore --data-only'),
       at('handle_new_user.sql'),
-      at('SELECT count(*)'),
+      at('count(*) FROM public."pets"'),
+      at('restore/access-check.sql'),
     ];
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(calls.some((c) => c.includes('0003_real_data_import'))).toBe(false);
@@ -292,9 +364,21 @@ describe('restore drill: failures show only step, exit code, class and table', (
     ],
     [
       'a table name that is not ours',
-      { FAIL_TOOL: 'psql', FAIL_MATCH: 'SELECT count(*)', FAIL_CODE: '1' },
+      { FAIL_TOOL: 'psql', FAIL_MATCH: 'count(*) FROM', FAIL_CODE: '1' },
       'ERROR:  42P01: relation "public.secretpet" does not exist',
-      ['step="Counting profiles" exit=1 class=SQLSTATE_42P01 table=none'],
+      ['step="Counting restored rows" exit=1 class=SQLSTATE_42P01 table=none'],
+    ],
+    [
+      'reading a table out of the backup',
+      { FAIL_TOOL: 'pg_restore', FAIL_MATCH: '-a -L' },
+      'pg_restore: error: could not read from input file: Secret Pet',
+      ['step="Counting backup rows for auth.users" exit=1 class=unclassified table=none'],
+    ],
+    [
+      'running the access check',
+      { FAIL_TOOL: 'psql', FAIL_MATCH: 'access-check.sql', FAIL_CODE: '3' },
+      'psql:access-check.sql:40: ERROR:  42501: permission denied to set role "authenticated"',
+      ['step="Checking access" exit=3 class=SQLSTATE_42501 table=none'],
     ],
   ])('%s', (_label, env, failStderr, expected) => {
     const drill = runDrill({ env, failStderr });
@@ -305,6 +389,75 @@ describe('restore drill: failures show only step, exit code, class and table', (
     expect(drill.log).not.toContain('_pkey');
     expectNoLeaks(drill.log);
   }, timeout);
+});
+
+describe('restore drill: row counts must equal the backup (FR4)', () => {
+  it.each([
+    ['fewer rows', { 'public.pets': 2 }, 'public.pets: MISMATCH, backup 3 rows, restored 2'],
+    ['more rows', { 'public.daily_check_ins': 5 }, 'public.daily_check_ins: MISMATCH, backup 4 rows, restored 5'],
+    ['rows in a table the backup has empty', { 'auth.audit_log_entries': 1 }, 'auth.audit_log_entries: MISMATCH, backup 0 rows, restored 1'],
+    ['no count for a table', { 'auth.identities': null }, 'auth.identities: the restored count was missing or not a number'],
+    ['something that is not a count', { 'public.pets': 'Secret Pet' }, 'public.pets: the restored count was missing or not a number'],
+  ])('fails on %s', (_label, restored, message) => {
+    const drill = runDrill({ restored });
+    expect(drill.status).toBe(1);
+    expect(drill.stderr).toContain(message);
+    expect(drill.stderr).toContain('Row counts differ in 1 tables');
+    expect(drill.log).not.toContain('Restore test complete');
+    expectNoLeaks(drill.log);
+  }, timeout);
+
+  const without = (table) =>
+    TOC.split('\n').filter((line) => !line.includes(` ${table.replace('.', ' ')} `)).join('\n');
+
+  it.each([
+    ...['public.profiles', 'public.pets', 'public.daily_check_ins', 'auth.users'].flatMap((table) => [
+      [`${table} is empty`, { data: { [table]: [] } }, `${table} is missing or empty in the backup`],
+      [`${table} is not listed`, { toc: without(table) }, `${table} is missing or empty in the backup`],
+    ]),
+    ['no table data is listed', { toc: '; Archive created at 2026-12-09' }, 'The backup lists no table data'],
+    ['a table name is unexpected', { toc: `${TOC}\n4009; 0 108 TABLE DATA public Secret Pet postgres` }, 'table data in an unexpected form'],
+    ['the table stream is cut short', { env: { TRUNCATE_TABLE: 'public.pets' } }, 'step="Counting backup rows for public.pets" exit=1'],
+  ])('stops before wiping anything when %s', (_label, options, message) => {
+    const drill = runDrill(options);
+    expect(drill.status).toBe(1);
+    expect(drill.stderr).toContain(message);
+    expect(drill.calls.filter((c) => c.startsWith('psql') || c.includes('--data-only'))).toEqual([]);
+    expect(drill.log).not.toContain('Secret');
+    expectNoLeaks(drill.log);
+  }, timeout);
+});
+
+describe('restore drill: access check on the restored data (FR5)', () => {
+  it.each([
+    ['a stranger sees a pet', { 'stranger|pets': 'rows:1' }, 'Signed-in stranger, public.pets: WRONG, got rows:1'],
+    ['a stranger sees check-ins', { 'stranger|daily_check_ins': 'rows:4' }, 'Signed-in stranger, public.daily_check_ins: WRONG, got rows:4'],
+    ['a logged-out visitor sees pets', { 'logged_out|pets': 'rows:3' }, 'Logged-out visitor, public.pets: WRONG, got rows:3'],
+    ['a logged-out visitor gets an empty answer, not a refusal', { 'logged_out|daily_check_ins': 'rows:0' }, 'Logged-out visitor, public.daily_check_ins: WRONG, got rows:0'],
+    ['a logged-out visitor is refused for another reason', { 'logged_out|pets': 'denied:other' }, 'Logged-out visitor, public.pets: WRONG, got denied:other'],
+    ['the owner sees fewer of their pets', { 'owner|pets': 'rows:1' }, 'Owner, own public.pets (rows:2 on file): WRONG, got rows:1'],
+    ['the owner sees none of their check-ins', { 'owner|daily_check_ins': 'rows:0' }, 'WRONG, got rows:0'],
+    ['no owner was found', { 'owner_total|pets': 'rows:0', 'owner|pets': 'rows:0' }, 'Owner, own public.pets (rows:at least 1 on file): WRONG, got rows:0'],
+    ['a result is missing', { 'stranger|pets': null }, 'Signed-in stranger, public.pets: WRONG, got no usable result'],
+    ['a result is not a count', { 'owner|pets': 'Secret Pet 3f2a1111-account/leaked-photo.jpg' }, 'WRONG, got no usable result'],
+  ])('fails the run when %s', (_label, access, message) => {
+    const drill = runDrill({ access });
+    expect(drill.status).toBe(1);
+    expect(drill.stderr).toContain(message);
+    expect(drill.stderr).toContain('The access check failed');
+    expect(drill.log).not.toContain('Restore test complete');
+    expectNoLeaks(drill.log);
+  }, timeout);
+
+  // The SQL itself needs a database; this holds it to the shape the script
+  // reads, and to reading only.
+  it('access-check.sql asks every question the script checks, and keeps nothing', () => {
+    const sql = fs.readFileSync(path.join(HERE, 'access-check.sql'), 'utf8').replace(/--.*$/gm, '');
+    const asked = [...sql.matchAll(/'(\w+\|\w+)\|/g)].map((m) => m[1]);
+    expect(asked.sort()).toEqual(Object.keys(ACCESS).sort());
+    expect(sql.trim()).toMatch(/^begin;[\s\S]*rollback;$/);
+    expect(sql).not.toMatch(/\b(commit|insert|update|delete|truncate|drop)\b/i);
+  });
 });
 
 describe('restore drill: target guard', () => {
@@ -439,7 +592,13 @@ describe('restore drill: files', () => {
 
   it('never calls a tool outside quiet(), and never traces commands', () => {
     const script = fs.readFileSync(path.resolve(HERE, '../restore-test.sh'), 'utf8');
-    expect(script).not.toMatch(/^\s*(psql|pg_restore|gpg|aws)\s/m);
+    // The one function that pipes pg_restore into a counter runs through quiet()
+    // like the rest.
+    const rest = script.replace(/^count_backup_rows\(\) \{[\s\S]*?^\}/m, '');
+    expect(rest).not.toBe(script);
+    expect(rest.match(/count_backup_rows/g)).toHaveLength(1);
+    expect(rest).toMatch(/^\s*quiet "[^"]*" count_backup_rows$/m);
+    expect(rest).not.toMatch(/^\s*(psql|pg_restore|gpg|aws)\s/m);
     expect(script).not.toMatch(/\$\((psql|pg_restore|gpg|aws)\s/);
     expect(script).not.toMatch(/^\s*set -[a-z]*x/m);
   });
