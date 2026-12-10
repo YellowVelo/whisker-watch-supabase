@@ -27,13 +27,13 @@ Follow `docs/foundation/0011 SDLC Governance.md` and `CLAUDE.md`. You are the or
 
 6. **Docs.** Run the `doc-updater` skill (it proposes; Lynn approves) and commit the approved changes, including the spec's Status line. Any commit here that touches more than docs needs another review.
 
-7. **PR.** Push the branch and open the PR. Its description links the spec and lists, per task: NORMAL/PROTECTED, the Codex verdict and rounds with the reviewed SHA and each finding's decision, QA result, open Unverified items. Wait for CI.
+7. **PR.** Push the branch and open the PR. Its description links the spec and lists, per task: NORMAL/PROTECTED, the Codex verdict and rounds with the reviewed SHA and each finding's decision, QA result, open Unverified items. Wait for CI. Its `edge-functions` job tests the pushed commit on a throwaway backend (spec 0093), so don't deploy to dev for it; e2e still uses the shared dev backend and doesn't prove the commit's backend. Put unmerged changes on dev only for browser tests or Lynn's phone testing, as `0006` §11 describes. If `main` has moved, update the branch and wait for CI again.
 
 8. **Merge.**
    - **All tasks NORMAL:** once CI is green and step 5 passed, merge, then delete the branch (local + remote) and worktree.
    - **Any PROTECTED task:** stop. Send Lynn the plain-English access summaries and the PR link, and merge only after her OK.
 
-9. **Ship.** Push backend changes to dev, staging and prod per `0006 Technical Standards.md` §11 (function permission check query, `scripts/check-functions-start.sh <project-url>` after any function deploy). Ask Lynn to promote the frontend, naming the row by **commit message and branch `main`**, never by SHA.
+9. **Ship.** Push backend changes to dev, staging and prod from the merged `main` per `0006 Technical Standards.md` §11, naming the project in every command (function permission check query, `scripts/check-functions-start.sh <project-url>` after any function deploy). For dev, then do "Record a release to dev" (same section). Ask Lynn to promote the frontend, naming the row by **commit message and branch `main`**, never by SHA.
 
 10. **Report to Lynn:** per task, the verdict and rounds, QA result, what's live where, and her manual test checklist. End with **"Lynn — what I need from you"** (numbered, one action per line, where to do it, and whether it blocks anything), or "Nothing needed from you right now."
 

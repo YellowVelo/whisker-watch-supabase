@@ -215,20 +215,21 @@ jobs:
     concurrency:
       group: e2e-shared-dev-accounts
       cancel-in-progress: false
-    # Spec 0055: runs the local Playwright suite (spec 0024) against
-    # wysker-watch-dev, same account/project as the edge-functions job
-    # above. continue-on-error below is deliberate, not a mistake: the job
-    # runs and reports its real pass/fail on every PR and push, but does
-    # not block merging. Current status (spec 0092): still non-blocking.
+    # Spec 0055: runs the local Playwright suite (spec 0024) against the
+    # shared wysker-watch-dev backend, so a pass here is not proof about this
+    # commit's migrations or functions (spec 0093; the edge-functions job
+    # above tests those). continue-on-error below is deliberate, not a
+    # mistake: the job runs and reports its real pass/fail on every PR and
+    # push, but does not block merging. Current status (spec 0092): still non-blocking.
     # Whether to make it a required check is launch-plan item PA-49, and
     # that decision waits for 10 green runs in a row after spec 0092's
     # reliability fixes. Only then flip continue-on-error to false and add
     # this job to the required status checks in branch protection.
     continue-on-error: true
     env:
-      # Separate secret names from the edge-functions job's SUPABASE_DEV_URL
-      # / sb_publishable above, even though they point at the same
-      # wysker-watch-dev project — different test runner, different
+      # Separate secret names from the edge-functions job's dev check
+      # (SUPABASE_DEV_URL / sb_publishable above), even though they point at
+      # the same wysker-watch-dev project — different test runner, different
       # credential-format expectations; keeping them separate means
       # rotating one job's secrets never silently breaks the other.
       VITE_SUPABASE_URL: ${{ secrets.PLAYWRIGHT_DEV_SUPABASE_URL }}

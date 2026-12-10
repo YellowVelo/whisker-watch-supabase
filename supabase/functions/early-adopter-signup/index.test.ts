@@ -1,23 +1,25 @@
-// Integration tests for the deployed early-adopter-signup Edge Function,
-// run against wysker-watch-dev over HTTP (see _shared/testHelpers.ts for
-// the required env vars).
+// Integration tests for the early-adopter-signup Edge Function, over HTTP.
+// CI runs them against a throwaway backend built from the commit (spec
+// 0093); by hand they run against what's deployed on wysker-watch-dev. See
+// _shared/testHelpers.ts for the required env vars.
 //
 // early-adopter-signup is a PUBLIC, unauthenticated endpoint — every call
 // here uses an empty access token, the same way a real unauthenticated
 // browser request would. Modeled directly on
 // supabase/functions/beta-signup/index.test.ts.
 //
-// Turnstile: wysker-watch-dev's TURNSTILE_SECRET_KEY is set to
-// Cloudflare's documented "always passes" testing secret
-// (1x0000000000000000000000000000000AA), which returns success for any
-// non-empty response token — these tests send a fixed placeholder token
+// Turnstile: both backends use Cloudflare's documented "always passes"
+// testing secret (1x0000000000000000000000000000000AA), which returns
+// success for any non-empty response token — these tests send a fixed
+// placeholder token
 // rather than driving a real browser widget. See
 // docs/features/0056_Early_Adopters_Welcome_Page_Specification_v1.md.
 //
-// Note on real email sends: like beta-signup's tests, a successful call
-// here triggers a real Resend send to a synthetic ci-scratch-*@wyskerwatch.com
-// address with no real inbox — same accepted tradeoff, flagged here
-// rather than silently accepted.
+// Email: CI's backend has no Resend key, so nothing is sent there. By hand
+// against dev, a successful call triggers a real Resend send to a synthetic
+// ci-scratch-*@wyskerwatch.com address with no real inbox. The sign-up rate
+// limit counters are only cleared on the throwaway backend, so repeated runs
+// against dev can hit the hourly limit.
 //
 // Run: deno test --allow-net --allow-env supabase/functions/early-adopter-signup/index.test.ts
 
