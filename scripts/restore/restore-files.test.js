@@ -245,6 +245,35 @@ describe('file restore drill: a passing run', () => {
     expect(types).toEqual(['application/pdf', 'image/jpeg', 'image/png', 'text/csv']);
   }, timeout);
 
+  it('restores awkward file names to exactly the same paths', async () => {
+    const names = [
+      'leaked photo (1).jpg',
+      'leaked#2?v=1.jpg',
+      'leaked 100%25 %2e%2e.pdf',
+      "leaked o'brien & \"co\".pdf",
+      'leaked-été-\u{1F436}.png',
+      'sub/leaked+nested;=,.png',
+    ];
+    const extra = Object.fromEntries(names.map((name) => [`uploads/${OWNER}/${name}`, Buffer.from(name)]));
+    const drill = await run({ backup: { ...BACKUP, ...extra } });
+    expect(drill.status).toBe(0);
+    expect(drill.log).toContain('Fingerprints match: 10 of 10\n');
+    expect(drill.log).toContain('Owner can open: 10 of 10\n');
+    for (const name of names) {
+      expect(drill.stored.get(`${OWNER}/${name}`)).toEqual(Buffer.from(name));
+    }
+    expectNoLeaks(drill.log);
+  }, timeout);
+
+  it('does not count a deleted copy of a file that is still there as a recovery', async () => {
+    const backup = Object.fromEntries(Object.entries(BACKUP).filter(([key]) => key !== DELETED));
+    const drill = await run({ backup: { ...backup, [`deleted/${PHOTO}`]: Buffer.from('older copy') } });
+    expect(drill.status).toBe(1);
+    expect(drill.log).toContain('no deleted test-account file is in the backup');
+    expect(drill.stored.size).toBe(0);
+    expectNoLeaks(drill.log);
+  }, timeout);
+
   it('asks to open each file as its owner, a stranger and a logged-out visitor', async () => {
     const drill = await run();
     const asked = drill.requests.filter(

@@ -753,6 +753,22 @@ describe('restore wipe: a passing run', () => {
     expect(wipe.calls.join('\n')).not.toContain(KEY);
     expectCleanLog(wipe.log);
   }, timeout);
+
+  it('sends awkward file names to the Storage API unchanged', () => {
+    const names = [
+      'leaked photo (1).jpg',
+      'leaked "quoted" \\ back.pdf',
+      'leaked\ttab\nnewline.png',
+      'leaked-été-\u{1F436}.png',
+      "leaked $(id) `id` '; --.jpg",
+      'sub/leaked],{.png',
+    ];
+    // One line per file, as psql prints bucket_id, a tab and to_jsonb(name).
+    const wipe = runWipe({ files: names.map((name) => `uploads\t${JSON.stringify(name)}`) });
+    expect(wipe.status).toBe(0);
+    expect(wipe.bodies).toEqual([{ prefixes: names }]);
+    expectCleanLog(wipe.log);
+  }, timeout);
 });
 
 describe('restore wipe: failures', () => {
