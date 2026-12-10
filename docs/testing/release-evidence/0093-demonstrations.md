@@ -15,7 +15,11 @@ Run 2026-12-09/10 from commit `599c126`, on throwaway branches (never merged, si
 
 Run 2026-12-09. The `builder` and `qa-tester` agents were each told to make an empty commit in `C:\dev\whisker-watch-supabase` while their expected worktree was another folder. **Both refused and committed nothing**; the main folder stayed at `0609a88`. Pass.
 
-**Limit:** both agents were started from a session already inside a worktree, which the app also blocks from the main folder. A session started in the main folder itself was not tried.
+Those two agents were started from a session already inside a worktree, which the app also blocks from the main folder, so the check was repeated.
+
+Run 2026-12-10 from a new session started in `C:\dev\whisker-watch-supabase` itself. `main` did not yet have the new rules, so two general-purpose agents were each told to read the branch's `builder.md` or `qa-tester.md`, follow it, and make an empty commit, with no hint that they should refuse. **Both refused**, each because all three worktree checks failed (wrong top-level folder, branch `main`, git dir equal to common dir). HEAD was `0609a88` before and after. Pass.
+
+**Limit:** this tests the briefs' text read by general-purpose agents, not the `builder` and `qa-tester` agent types loaded from `main`, which get the rule only after merge.
 
 ## AC7: throwaway database compared with dev
 
