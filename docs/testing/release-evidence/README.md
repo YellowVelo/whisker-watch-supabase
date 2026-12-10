@@ -4,7 +4,7 @@ What was tested for each release candidate (spec 0093, PA-105). GitHub deletes a
 
 ## CI records
 
-Every CI job (`frontend`, `edge-functions`, `e2e`) saves one record, also when it fails or is cancelled, as the run's artifact `evidence-<job>-attempt-<n>` (kept 90 days).
+Every CI job (`frontend`, `edge-functions`, `e2e`) that starts saves one record, also when it fails or is cancelled, as the run's artifact `evidence-<job>-attempt-<n>` (kept 90 days). A job cancelled while still queued saves none, and a failed upload loses one, so check each run's artifacts before making a release file: a missing record is never a pass.
 
 | Field | Meaning |
 |---|---|
