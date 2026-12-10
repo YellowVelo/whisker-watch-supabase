@@ -1,6 +1,6 @@
 # 0093_Candidate_Backend_Verification_Specification_v1
 
-**Status:** Built 2026-12-09 on `claude/spec-0093-phase1-ci-backend` (PR 86), not yet merged. Approved by Lynn 2026-12-09, including re-testing when `main` changes (Open Question 1; the GitHub setting was found already on). One-time demonstrations: `docs/testing/release-evidence/0093-demonstrations.md`. AC10's manual refusal check has not been run.
+**Status:** Built 2026-12-09 on `claude/spec-0093-phase1-ci-backend` (PR 86), not yet merged. Approved by Lynn 2026-12-09, including re-testing when `main` changes (Open Question 1; the GitHub setting was found already on). One-time demonstrations: `docs/testing/release-evidence/0093-demonstrations.md`. AC10 was run from a worktree session: both agents refused (limit noted in the demonstrations file).
 **Date:** 2026-12-09
 **Punch list:** PA-94, PA-97, PA-105 (bundle B14, Phase 1 Engineering Confidence; done first)
 **Type:** **PROTECTED** (it decides how access rules and server functions are verified before merge)

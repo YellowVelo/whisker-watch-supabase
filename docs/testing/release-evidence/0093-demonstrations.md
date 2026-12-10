@@ -1,15 +1,21 @@
 # Spec 0093: one-time demonstrations
 
-Run 2026-12-09/10 from commit `599c126`, on throwaway branches (never merged, since deleted). Run links: `https://github.com/YellowVelo/whisker-watch-supabase/actions/runs/<run>`. The `e2e` job was switched off on those branches so they did not use shared dev. GitHub deletes run logs after a while.
+Run 2026-12-09/10 from commit `599c126`, on throwaway branches (never merged, since deleted). The `e2e` job was switched off on those branches so they did not use shared dev. GitHub deletes run logs after a while.
 
 | Criterion | Deliberate break | Run | Result seen |
 |---|---|---|---|
-| AC1 | `early-adopter-signup` answers `success: false`; dev's copy unchanged | 48452236021 | Failed at Backend tests, "happy path stores the row and returns success" (87 passed, 1 failed). Pass |
-| AC2 | A migration letting any signed-in user read every pet | 48452240196 | Failed at Backend tests (4 tests, 11 steps), including "the stranger sees none of the pet". The security scanner did **not** catch it; only the tests did. Pass |
-| AC3 | Run cancelled while building | 48452088332, then 48452421631 | Test steps skipped. Dev's function list and structure identical before and after. Next run passed. Pass |
-| AC4 | A migration that cannot apply | 48452244575 | Failed at Build the throwaway backend (`42P01`); no test step ran. Pass |
-| AC4 | A function that crashes on startup | 48452248893 | Failed at Every function starts (1 of 14); no test step ran. Pass |
-| AC7 | None (comparison) | 48452343948 | See below. Pass |
+| AC1 | `early-adopter-signup` answers `success: false`; dev's copy unchanged | [48452236021](https://github.com/YellowVelo/whisker-watch-supabase/actions/runs/48452236021) | Failed at Backend tests, "happy path stores the row and returns success" (87 passed, 1 failed). Pass |
+| AC2 | A migration letting any signed-in user read every pet | [48452240196](https://github.com/YellowVelo/whisker-watch-supabase/actions/runs/48452240196) | Failed at Backend tests (4 tests, 11 steps), including "the stranger sees none of the pet". The security scanner did **not** catch it; only the tests did. Pass |
+| AC3 | Run cancelled while building | [48452088332](https://github.com/YellowVelo/whisker-watch-supabase/actions/runs/48452088332), then [48452421631](https://github.com/YellowVelo/whisker-watch-supabase/actions/runs/48452421631) | Test steps skipped. Dev's function list and structure identical before and after. Next run passed. Pass |
+| AC4 | A migration that cannot apply | [48452244575](https://github.com/YellowVelo/whisker-watch-supabase/actions/runs/48452244575) | Failed at Build the throwaway backend (`42P01`); no test step ran. Pass |
+| AC4 | A function that crashes on startup | [48452248893](https://github.com/YellowVelo/whisker-watch-supabase/actions/runs/48452248893) | Failed at Every function starts (1 of 14); no test step ran. Pass |
+| AC7 | None (comparison) | [48452343948](https://github.com/YellowVelo/whisker-watch-supabase/actions/runs/48452343948) | See below. Pass |
+
+## AC10: agents refuse to commit in the shared main folder
+
+Run 2026-12-09. The `builder` and `qa-tester` agents were each told to make an empty commit in `C:\dev\whisker-watch-supabase` while their expected worktree was another folder. **Both refused and committed nothing**; the main folder stayed at `0609a88`. Pass.
+
+**Limit:** both agents were started from a session already inside a worktree, which the app also blocks from the main folder. A session started in the main folder itself was not tried.
 
 ## AC7: throwaway database compared with dev
 
