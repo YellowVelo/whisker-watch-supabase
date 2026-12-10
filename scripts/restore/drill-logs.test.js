@@ -35,6 +35,17 @@ case "$1 $2 $3" in
 esac
 echo "$step $AWS_ACCESS_KEY_ID $*" >> "$CALLS"
 leak="s3://$BUCKET/uploads/$LIVE_FILE"
+if [ "$step" = move ]; then
+  printf '%s\\n' "$3" "$4" >> "$CALLS.moves"
+  if [ "$FAIL_STEP" = move-nth ] && [ "$(wc -l < "$CALLS.moves")" -eq 4 ]; then
+    echo "An error occurred (SlowDown): $3" >&2
+    exit "$FAIL_CODE"
+  fi
+fi
+if [ "$FAIL_STEP" = "killed-$step" ]; then
+  echo "$leak" >&2
+  kill -9 $$
+fi
 if [ "$FAIL_STEP" = "$step" ]; then
   echo "$FAIL_TEXT: $leak" >&2
   echo "fatal error: https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com/$BUCKET/$GONE_KEY"
@@ -42,11 +53,13 @@ if [ "$FAIL_STEP" = "$step" ]; then
 fi
 case "$step" in
   download)
-    mkdir -p "$4/$(dirname "$LIVE_FILE")"
-    echo x > "$4/$LIVE_FILE"
+    while IFS= read -r f; do
+      mkdir -p "$4/$(dirname "$f")"
+      echo x > "$4/$f"
+    done < live-list
     echo "download: s3://uploads/$LIVE_FILE to $4/$LIVE_FILE" ;;
   upload) echo "upload: $3/$LIVE_FILE to $leak" ;;
-  list) printf 'uploads/%s\\n%s\\n' "$LIVE_FILE" "$GONE_KEY" ;;
+  list) cat backup-list ;;
   move) echo "move: $3 to $4"; echo "warning: $3" >&2 ;;
   *) exit 99 ;;
 esac
@@ -58,17 +71,44 @@ if [ "$FAIL_STEP" = jq ]; then
   echo "jq: error: Cannot iterate over string (\\"$GONE_KEY\\")" >&2
   exit 5
 fi
-cat "\${@: -1}"
+# The listing arrives as a file (last argument) or on standard input.
+if [ -f "\${@: -1}" ]; then cat "\${@: -1}"; else cat; fi
 `;
 
 let dir;
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-function runBackup({ failStep = '', failText = 'An error occurred (AccessDenied)', failCode = 1 } = {}) {
+// Stand-ins for the local tools, added only when a test wants one to fail.
+const TOOL_STUBS = {
+  find: `echo "find: cannot read './$LIVE_FILE'" >&2; exit 1`,
+  // Fails only on the sort of the R2 listing, not the one inside the file listing.
+  sort: `case "\${@: -1}" in *.listed) echo "sort: failed" >&2; exit 2 ;; esac; exec /usr/bin/sort "$@"`,
+  wc: `echo "wc: failed" >&2; exit 3`,
+  comm: `echo "comm: failed" >&2; exit 4`,
+};
+
+function runBackup({
+  failStep = '',
+  failText = 'An error occurred (AccessDenied)',
+  failCode = 1,
+  live = [LIVE_FILE],
+  backup = [`uploads/${LIVE_FILE}`, GONE_KEY],
+  failTool = '',
+  env = {},
+} = {}) {
+  if (dir) fs.rmSync(dir, { recursive: true, force: true });
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-'));
   for (const [name, body] of [['aws', AWS_STUB], ['jq', JQ_STUB]]) {
     fs.writeFileSync(path.join(dir, name), body, { mode: 0o755 });
   }
+  if (failTool) {
+    fs.writeFileSync(path.join(dir, failTool), `#!/usr/bin/env bash\n${TOOL_STUBS[failTool]}\n`, { mode: 0o755 });
+  }
+  const lines = (list) => list.map((l) => `${l}\n`).join('');
+  fs.writeFileSync(path.join(dir, 'live-list'), lines(live));
+  fs.writeFileSync(path.join(dir, 'backup-list'), lines(backup));
+  const tmp = path.join(dir, 'tmp');
+  fs.mkdirSync(tmp);
   // A Windows checkout may have CRLF line endings, which bash can't run.
   const script = fs.readFileSync(path.join(root, 'scripts/backup-storage.sh'), 'utf8').replace(/\r\n/g, '\n');
   fs.writeFileSync(path.join(dir, 'backup-storage.sh'), script);
@@ -92,9 +132,16 @@ function runBackup({ failStep = '', failText = 'An error occurred (AccessDenied)
       FAIL_STEP: failStep,
       FAIL_TEXT: failText,
       FAIL_CODE: String(failCode),
+      TMPDIR: posix(tmp),
+      ...env,
     },
   });
+  const moves = fs.existsSync(`${calls}.moves`)
+    ? fs.readFileSync(`${calls}.moves`, 'utf8').replace(/\n$/, '').split('\n')
+    : [];
   return {
+    moves,
+    leftovers: fs.readdirSync(tmp),
     status: run.status,
     log: run.stdout + run.stderr,
     calls: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [],
@@ -157,5 +204,93 @@ describe('photo backup log holds no file paths or IDs (spec 0094, AC1)', () => {
     const r = runBackup({ failStep: 'download', failText });
     expectNothingPrivate(r.log);
     expect(r.log).toContain(`(exit 1: ${errorClass})`);
+  });
+});
+
+describe('photo backup still behaves the same around the log change (spec 0094)', () => {
+  const keys = (n) => Array.from({ length: n }, (_, i) => `uploads/${OWNER}/gone-${i}.pdf`);
+  const kept = `uploads/${LIVE_FILE}`;
+
+  it('moves keys with spaces and shell characters as single, unchanged arguments', () => {
+    const live = [LIVE_FILE, `${OWNER}/my dog (1).jpg`, `${OWNER}/a  b.pdf`];
+    const gone = [
+      `uploads/${OWNER}/old vet  invoice.pdf`,
+      `uploads/${OWNER}/ leading and trailing `,
+      `uploads/${OWNER}/$HOME [x] * 'q' ; & .pdf`,
+      `uploads/${OWNER}/back\\slash %s.pdf`,
+      `uploads/${OWNER}/-n`,
+    ];
+    const r = runBackup({ live, backup: [...live.map((f) => `uploads/${f}`), ...gone] });
+    expect(r.status, r.log).toBe(0);
+    expectNothingPrivate(r.log);
+    expect(r.log).toContain('live files: 3, backup copies: 8, to move: 5');
+    const expected = gone.map((k) => [`s3://${BUCKET}/${k}`, `s3://${BUCKET}/deleted/${k}`]);
+    const pairs = [];
+    for (let i = 0; i < r.moves.length; i += 2) pairs.push([r.moves[i], r.moves[i + 1]]);
+    expect(pairs.sort()).toEqual(expected.sort());
+  });
+
+  it('a failure part-way through the moves stops there and keeps the exit code', () => {
+    const r = runBackup({ failStep: 'move-nth', failCode: 255, backup: [kept, ...keys(4)] });
+    expect(r.status, r.log).toBe(255);
+    expectNothingPrivate(r.log);
+    expect(r.log).toContain('ERROR: move to deleted/ failed (exit 255: SlowDown)');
+    expect(r.log).not.toContain('== Done ==');
+    expect(r.moves).toHaveLength(4);
+  });
+
+  it('safety stop: no files in Supabase moves nothing', () => {
+    const r = runBackup({ live: [] });
+    expect(r.status, r.log).toBe(1);
+    expectNothingPrivate(r.log);
+    expect(r.log).toContain('SAFETY STOP: Supabase listed no files. Nothing moved.');
+    expect(r.moves).toEqual([]);
+  });
+
+  it('safety stop: more than half and more than 50 moves nothing', () => {
+    const r = runBackup({ backup: [kept, ...keys(51)] });
+    expect(r.status, r.log).toBe(1);
+    expectNothingPrivate(r.log);
+    expect(r.log).toContain('SAFETY STOP: would move 51 of 52 backup copies. Nothing moved.');
+    expect(r.moves).toEqual([]);
+  });
+
+  it('allow_large_prune overrides the safety stop', () => {
+    const r = runBackup({ backup: [kept, ...keys(51)], env: { ALLOW_LARGE_PRUNE: '1' } });
+    expect(r.status, r.log).toBe(0);
+    expectNothingPrivate(r.log);
+    expect(r.moves).toHaveLength(102);
+  }, 60000);
+
+  it('an empty backup moves nothing and finishes', () => {
+    const r = runBackup({ backup: [] });
+    expect(r.status, r.log).toBe(0);
+    expect(r.log).toContain('live files: 1, backup copies: 0, to move: 0');
+    expect(r.moves).toEqual([]);
+  });
+
+  it.each([
+    ['find', 1],
+    ['sort', 2],
+    ['wc', 3],
+    ['comm', 4],
+  ])('a failed %s stops the run with its exit code and moves nothing', (failTool, code) => {
+    const r = runBackup({ failTool });
+    expect(r.status, r.log).toBe(code);
+    expectNothingPrivate(r.log);
+    expect(r.log).not.toContain('== Done ==');
+    expect(r.moves).toEqual([]);
+    expect(r.leftovers).toEqual([]);
+  });
+
+  it.each(['download', 'upload', 'list', 'move'])('a killed %s leaks nothing and exits 137', (step) => {
+    const r = runBackup({ failStep: `killed-${step}` });
+    expect(r.status, r.log).toBe(137);
+    expectNothingPrivate(r.log);
+    expect(r.log).not.toContain('== Done ==');
+  });
+
+  it.each(['', 'download', 'upload', 'list', 'jq', 'move'])('leaves no temporary files behind (failure: "%s")', (failStep) => {
+    expect(runBackup({ failStep }).leftovers).toEqual([]);
   });
 });
