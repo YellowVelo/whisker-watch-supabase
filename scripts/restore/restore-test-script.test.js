@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const slashes = (p) => p.replace(/\\/g, '/');
+const GUARD = slashes(path.resolve(HERE, 'guard.sh'));
 const SCRIPT = slashes(path.resolve(HERE, '../restore-test.sh'));
 
 // On Windows a plain "bash" can be WSL's; use the one that comes with Git.
@@ -19,8 +20,9 @@ const BASH =
     ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../..', 'bin/bash.exe')
     : 'bash';
 
-const REF = 'scratchref123';
-const DB_URL = `postgresql://postgres.${REF}:hunter2@db.example.invalid:5432/postgres`;
+const REF = 'scratchrefabcdefghij';
+const HOST = 'aws-0-example.pooler.supabase.com';
+const DB_URL = `postgresql://postgres.${REF}:hunter2@${HOST}:5432/postgres`;
 const BACKUP = 'backups/whisker-watch-20261209-080000.dump.gpg';
 const LEAKS = [
   'owner.leak@example.com',
@@ -28,7 +30,7 @@ const LEAKS = [
   '3f2a1111-account/leaked-photo.jpg',
   'hunter2',
   'postgresql://',
-  'db.example.invalid',
+  HOST,
   'passphrase-xyz',
   REF,
 ];
@@ -90,6 +92,13 @@ esac
 exit 0
 `;
 
+// libpq's own variables, cleared so the machine running the tests can't matter.
+const NO_PG_ENV = Object.fromEntries(
+  ['PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGUSER', 'PGDATABASE', 'PGSERVICE', 'PGSERVICEFILE'].map(
+    (name) => [name, ''],
+  ),
+);
+
 const made = [];
 afterEach(() => {
   while (made.length) fs.rmSync(made.pop(), { recursive: true, force: true });
@@ -127,6 +136,7 @@ function runDrill({ env = {}, failStderr = '' } = {}) {
       encoding: 'utf8',
       env: {
         ...process.env,
+        ...NO_PG_ENV,
         STUB_DIR: slashes(bin),
         STUB_KEY: BACKUP,
         BACKUP_KEY: '',
@@ -299,7 +309,7 @@ describe('restore drill: failures show only step, exit code, class and table', (
 
 describe('restore drill: target guard', () => {
   it.each([
-    ['another database', { RESTORE_TEST_ALLOW_TARGET: 'otherref' }, 'does not reference the expected scratch project'],
+    ['another database', { RESTORE_TEST_ALLOW_TARGET: 'otherrefabcdefghijkl' }, 'does not reference the expected scratch project'],
     ['no allowed target', { RESTORE_TEST_ALLOW_TARGET: '' }, 'RESTORE_TEST_ALLOW_TARGET is not set'],
   ])('refuses %s before running any tool', (_label, env, message) => {
     const drill = runDrill({ env });
@@ -308,6 +318,109 @@ describe('restore drill: target guard', () => {
     expect(drill.calls).toEqual([]);
     expect(drill.log).not.toContain('otherref');
     expectNoLeaks(drill.log);
+  }, timeout);
+});
+
+// The guard on its own. The value goes in through the environment so the
+// shell can't glob or rewrite it on the way.
+function runGuard(value, env = {}) {
+  const run = spawnSync(
+    BASH,
+    ['-c', 'source "$1"; require_scratch_target "$GUARD_VALUE" TARGET; echo accepted', '_', GUARD],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...NO_PG_ENV,
+        RESTORE_TEST_ALLOW_TARGET: REF,
+        GUARD_VALUE: value,
+        ...env,
+      },
+    },
+  );
+  return { status: run.status, log: `${run.stdout}\n${run.stderr}` };
+}
+
+const DIRECT = `db.${REF}.supabase.co`;
+const OTHER = 'otherrefabcdefghijkl';
+
+describe('restore target guard: accepted shapes', () => {
+  it.each([
+    ['session pooler', DB_URL],
+    ['postgres:// and no port', `postgres://postgres.${REF}:hunter2@${HOST}/postgres`],
+    ['transaction pooler port', `postgresql://postgres.${REF}:hunter2@${HOST}:6543/postgres`],
+    ['direct connection', `postgresql://postgres:hunter2@${DIRECT}:5432/postgres`],
+    ['an encoded password', `postgresql://postgres.${REF}:a%40b%2Fc%3Fd@${HOST}:5432/postgres`],
+    ['punctuation libpq keeps in a password', `postgresql://postgres.${REF}:a:b?c#d=e&f@${HOST}/postgres`],
+    ['project URL', `https://${REF}.supabase.co`],
+    ['project URL with a slash', `https://${REF}.supabase.co/`],
+  ])('accepts %s', (_label, value) => {
+    const run = runGuard(value);
+    expect(run.log.trim()).toBe('accepted');
+    expect(run.status).toBe(0);
+  }, timeout);
+});
+
+describe('restore target guard: refused shapes', () => {
+  it.each([
+    ['an empty value', ''],
+    ['the bare ref', REF],
+    ['the ref as the path on another host', `postgresql://postgres:pw@db.attacker.example/${REF}`],
+    ['the pooler user on another host', `postgresql://postgres.${REF}:pw@db.attacker.example:5432/postgres`],
+    ['the ref in the password', `postgresql://postgres.${OTHER}:${REF}@${HOST}/postgres`],
+    ['another project, pooler', `postgresql://postgres.${OTHER}:pw@${HOST}/postgres`],
+    ['another project, direct', `postgresql://postgres:pw@db.${OTHER}.supabase.co/postgres`],
+    ['a longer ref', `postgresql://postgres.${REF}x:pw@${HOST}/postgres`],
+    ['a lookalike pooler host', `postgresql://postgres.${REF}:pw@${HOST}.attacker.example/postgres`],
+    ['a lookalike direct host', `postgresql://postgres:pw@${DIRECT}.attacker.example/postgres`],
+    ['no pooler subdomain', `postgresql://postgres.${REF}:pw@evilpooler.supabase.com/postgres`],
+    ['another role', `postgresql://admin.${REF}:pw@${HOST}/postgres`],
+    ['another database', `postgresql://postgres.${REF}:pw@${HOST}/other`],
+    ['no database', `postgresql://postgres.${REF}:pw@${HOST}:5432`],
+    ['another port', `postgresql://postgres.${REF}:pw@${HOST}:1234/postgres`],
+    ['no password', `postgresql://postgres.${REF}@${HOST}/postgres`],
+    ['an unencoded @ in the password', `postgresql://postgres.${REF}:pw@attacker.example@${HOST}/postgres`],
+    ['an unencoded / in the password', `postgresql://postgres.${REF}:pw/x@${HOST}/postgres`],
+    ['a second host', `postgresql://postgres.${REF}:pw@${HOST},attacker.example/postgres`],
+    ['a first host', `postgresql://postgres.${REF}:pw@attacker.example,${HOST}/postgres`],
+    ['an encoded host', `postgresql://postgres.${REF}:pw@attacker.example%2C${HOST}/postgres`],
+    ['a host override', `${DB_URL}?host=attacker.example`],
+    ['a user override', `${DB_URL}?user=postgres.${OTHER}`],
+    ['a database override', `${DB_URL}?dbname=postgresql://attacker.example/x`],
+    ['any query string', `${DB_URL}?sslmode=require`],
+    ['a trailing line', `${DB_URL}\nhost=attacker.example`],
+    ['key=value form', `host=attacker.example user=postgres.${REF} dbname=postgres`],
+    ['an http project URL', `http://${REF}.supabase.co`],
+    ['another project URL', `https://${OTHER}.supabase.co`],
+    ['a lookalike project URL', `https://${REF}.supabase.co.attacker.example`],
+    ['a project URL with a path', `https://attacker.example/${REF}.supabase.co`],
+    ['a project URL with a user', `https://${REF}.supabase.co@attacker.example`],
+  ])('refuses %s without printing it', (_label, value) => {
+    const run = runGuard(value);
+    expect(run.status).toBe(1);
+    expect(run.log).toContain('TARGET does not reference the expected scratch project');
+    expect(run.log).not.toContain('accepted\n');
+    for (const secret of [REF, OTHER, 'attacker', 'postgresql://', 'hunter2']) {
+      expect(run.log).not.toContain(secret);
+    }
+  }, timeout);
+
+  it.each([
+    ['too short', 'supabase'],
+    ['a pattern', '.*'],
+    ['uppercase', REF.toUpperCase()],
+    ['too long', `${REF}x`],
+  ])('refuses an allowed ref that is %s', (_label, ref) => {
+    const run = runGuard(DB_URL, { RESTORE_TEST_ALLOW_TARGET: ref });
+    expect(run.status).toBe(1);
+    expect(run.log).toContain('RESTORE_TEST_ALLOW_TARGET is not a project ref');
+  }, timeout);
+
+  it.each(Object.keys(NO_PG_ENV))('refuses when %s is set, without printing it', (name) => {
+    const run = runGuard(DB_URL, { [name]: 'attacker.example' });
+    expect(run.status).toBe(1);
+    expect(run.log).toContain(`${name} is set`);
+    expect(run.log).not.toContain('attacker');
   }, timeout);
 });
 

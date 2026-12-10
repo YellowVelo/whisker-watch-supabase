@@ -44,7 +44,7 @@ PITR (point-in-time, second-level granularity) was evaluated and deliberately **
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Cloudflare R2 access, scoped to just the backups bucket |
 | `BACKUP_ENCRYPTION_PASSPHRASE` | Symmetric encryption key. **If lost, all existing backups become permanently unreadable** — it's saved in the team password manager, not recoverable any other way |
 | `RESTORE_TEST_DB_URL` | Session-pooler string for the dedicated `wysker-watch-restore-scratch` project (ref `fiyaleaxhntubthqmaam`) — permanent, never point this at dev/staging/prod |
-| `RESTORE_TEST_ALLOW_TARGET` | Must match a substring of `RESTORE_TEST_DB_URL` (the scratch project's ref) — the drill refuses to run if this doesn't match, so a misconfigured target fails loudly instead of silently wiping the wrong database |
+| `RESTORE_TEST_ALLOW_TARGET` | The scratch project's 20-letter ref. The drill refuses to run unless `RESTORE_TEST_DB_URL` is that project's session-pooler (`postgres.<ref>` at `*.pooler.supabase.com`) or direct (`db.<ref>.supabase.co`) string with database `/postgres` and no `?` options (percent-encode `@` and `/` in the password), so a misconfigured target fails loudly instead of silently wiping the wrong database (`scripts/restore/guard.sh`) |
 
 ## Known Limitations
 
