@@ -1,6 +1,6 @@
 # 0094 — Recovery Demonstration (PA-98)
 
-**Status:** Draft, awaiting Lynn's approval (2026-12-10). Nothing built, no drill run.
+**Status:** Approved (Lynn, 2026-12-10: "Approve, yes to all", including all three open questions). Not yet built.
 **Punch list:** PA-98 (bundle B14, Phase 1). Condition D5. Adds evidence for Gate 72.
 **Classification:** PROTECTED (account deletion, storage, secrets, production backups).
 **Migration:** none planned.
@@ -131,7 +131,7 @@ None. No UI.
 - Backups for dev or staging; point-in-time recovery.
 - Deleting old backups or changing how long they are kept.
 
-## Open Questions
+## Open Questions (all answered "yes" by Lynn, 2026-12-10)
 
 1. **If production has no test-account files,** will you add two as test1@ on the live site? *Recommended: yes.* The alternative is using the shared demo photos, which are not test-account files and so would not meet D5.
 2. **Empty the scratch project after every drill?** *Recommended: yes.* Cost: you can no longer browse the restored data afterwards; the record holds the counts instead.
