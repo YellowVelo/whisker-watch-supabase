@@ -29,7 +29,10 @@
 //   Empty or invalid scanner output fails (never reported as clean), except
 //   the CLI's own "nothing found" shape: exit 0, empty stdout and
 //   "No issues found" on stderr (see cliAdvisorText()).
-//   Accepted entries no longer seen are listed as a warning only.
+//   Accepted entries no longer seen are listed as a warning only, unless the
+//   caller passes requireAccepted (the throwaway backend's scan, spec 0093):
+//   then they fail, as proof the checks really ran. linked_only entries are
+//   still exempt in dbUrlMode.
 //
 // Exit codes: 0 pass, 1 fail. Adding to the accepted list is PROTECTED work
 // (0011 SDLC Governance).
@@ -178,7 +181,7 @@ export function validateAccepted(data) {
 }
 
 // Pure check. Returns the findings sorted into buckets plus pass/fail.
-export function checkAdvisors(lints, entries, { dbUrlMode = false, acceptedErrors = [] } = {}) {
+export function checkAdvisors(lints, entries, { dbUrlMode = false, acceptedErrors = [], requireAccepted = false } = {}) {
   const accepted = new Map(entries.map((e) => [e.cache_key, e]));
   const errors = [];
   const unacceptedWarnings = [];
@@ -196,8 +199,10 @@ export function checkAdvisors(lints, entries, { dbUrlMode = false, acceptedError
   const stale = entries.filter(
     (e) => typeof e?.cache_key === 'string' && !seenKeys.has(e.cache_key) && !(dbUrlMode && e.linked_only === true),
   );
-  const ok = errors.length === 0 && unacceptedWarnings.length === 0 && acceptedErrors.length === 0;
-  return { ok, errors, unacceptedWarnings, acceptedWarnings, info, stale, acceptedErrors };
+  const missing = requireAccepted ? stale : [];
+  const ok =
+    errors.length === 0 && unacceptedWarnings.length === 0 && acceptedErrors.length === 0 && missing.length === 0;
+  return { ok, errors, unacceptedWarnings, acceptedWarnings, info, stale: requireAccepted ? [] : stale, missing, acceptedErrors };
 }
 
 function describe(lint) {
@@ -212,11 +217,14 @@ export function formatResult(result) {
   for (const lint of result.unacceptedWarnings) lines.push(`FAIL warning not on the accepted list: ${describe(lint)}`);
   for (const lint of result.acceptedWarnings) lines.push(`ok   accepted warning: ${lint.cache_key}`);
   for (const lint of result.info) lines.push(`info ${describe(lint)}`);
+  for (const e of result.missing) lines.push(`FAIL accepted entry not seen (did its check run?): ${e.cache_key}`);
   for (const e of result.stale) lines.push(`note accepted entry no longer seen (consider removing it): ${e.cache_key}`);
   lines.push(
     result.ok
       ? `Security scanner: PASS (${result.acceptedWarnings.length} accepted warnings, ${result.info.length} info)`
-      : `Security scanner: FAIL (${result.errors.length} errors, ${result.unacceptedWarnings.length} unaccepted warnings, ${result.acceptedErrors.length} accepted-list problems)`,
+      : `Security scanner: FAIL (${result.errors.length} errors, ${result.unacceptedWarnings.length} unaccepted warnings, ${result.acceptedErrors.length} accepted-list problems${
+          result.missing.length ? `, ${result.missing.length} accepted entries not seen` : ''
+        })`,
   );
   return lines.join('\n');
 }
@@ -224,7 +232,7 @@ export function formatResult(result) {
 // Full run from text inputs. Returns { code, report }.
 // `cliStderr` (optional): the scanner's stderr from a run that exited 0;
 // see cliAdvisorText().
-export function runCheck({ advisorText, acceptedText, dbUrlMode = false, cliStderr = null }) {
+export function runCheck({ advisorText, acceptedText, dbUrlMode = false, cliStderr = null, requireAccepted = false }) {
   const { entries, errors: acceptedErrors } = parseAccepted(acceptedText);
   let parsed;
   if (cliStderr === null) {
@@ -237,7 +245,7 @@ export function runCheck({ advisorText, acceptedText, dbUrlMode = false, cliStde
     const extra = acceptedErrors.map((m) => `FAIL accepted list: ${m}`);
     return { code: 1, report: [...extra, `FAIL ${parsed.error}`, 'Security scanner: FAIL'].join('\n') };
   }
-  const result = checkAdvisors(parsed.lints, entries, { dbUrlMode, acceptedErrors });
+  const result = checkAdvisors(parsed.lints, entries, { dbUrlMode, acceptedErrors, requireAccepted });
   return { code: result.ok ? 0 : 1, report: formatResult(result) };
 }
 

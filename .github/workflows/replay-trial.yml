@@ -56,18 +56,9 @@ jobs:
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
         run: node scripts/ci-backend/seed.mjs check "$WORKDIR"
 
-      # The local database's address and password are the CLI's public
-      # defaults, not a secret.
       - name: Security scanner
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          npx --yes supabase@2.109.1 db advisors \
-            --db-url 'postgresql://postgres:postgres@127.0.0.1:54322/postgres?sslmode=disable' \
-            --type security --level info -o json \
-            >"$RUNNER_TEMP/advisors.json" 2>"$RUNNER_TEMP/advisors.err" || { cat "$RUNNER_TEMP/advisors.err" >&2; exit 1; }
-          node scripts/security-scan/check-advisors.mjs --db-url-mode --cli-stderr "$RUNNER_TEMP/advisors.err" "$RUNNER_TEMP/advisors.json"
+        run: node scripts/ci-backend/scan.mjs
 
       - name: Demonstration - a function that crashes on startup fails the check
         shell: bash
