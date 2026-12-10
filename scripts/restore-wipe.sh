@@ -2,7 +2,9 @@
 # Empties the scratch project after a restore drill (spec 0094, FR2): every
 # file, the public schema, the database jobs and the auth data. Safe to run on
 # its own, after a passed, failed or half-finished restore, and again when
-# there is nothing left. Never point this at production.
+# there is nothing left. It first ends every other database session of the
+# connecting role, so don't run it while a drill you want to keep is running.
+# Never point this at production.
 #
 # Required env vars: RESTORE_TEST_DB_URL, RESTORE_TEST_ALLOW_TARGET
 # Needed only while the project still holds files: SCRATCH_SUPABASE_URL
@@ -63,7 +65,16 @@ sql() {
   attempt "$step" psql "$RESTORE_TEST_DB_URL" -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=verbose "$@"
 }
 
-# First, so no job writes rows while the rest runs.
+# A cancelled or timed-out drill can leave its session behind in the database,
+# still holding locks or still writing rows. Only sessions of our own role.
+echo "== Ending other database sessions =="
+sql "Ending other database sessions" -c "
+SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity
+WHERE datname = current_database() AND usename = current_user
+  AND backend_type = 'client backend' AND pid <> pg_backend_pid();
+"
+
+# Next, so no job writes rows while the rest runs.
 echo "== Unscheduling database jobs =="
 sql "Unscheduling database jobs" -c "
 DO \$\$

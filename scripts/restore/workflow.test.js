@@ -21,7 +21,18 @@ const BASH =
 
 // Comment lines are dropped so a comment can't satisfy or break a check.
 const code = yml.replace(/^\s*#.*\n/gm, '');
-const steps = code.slice(code.indexOf('    steps:\n')).split('\n      - ').slice(1);
+const jobs = Object.fromEntries(
+  code
+    .slice(code.indexOf('\njobs:\n') + '\njobs:\n'.length)
+    .split(/^(?= {2}[a-z][a-z-]*:\n)/m)
+    .map((block) => [block.match(/^ {2}([a-z-]+):/)[1], block]),
+);
+const stepsOf = (job) => job.slice(job.indexOf('    steps:\n')).trimEnd().split('\n      - ').slice(1).map((s) => `${s}\n`);
+const drillSteps = stepsOf(jobs['restore-test']);
+const wipeSteps = stepsOf(jobs.wipe);
+const steps = [...drillSteps, ...wipeSteps];
+// The part of a job before its steps.
+const head = (job) => job.slice(0, job.indexOf('    steps:\n'));
 const step = (name) => {
   const found = steps.find((s) => s.startsWith(`name: ${name}\n`));
   if (!found) throw new Error(`step not found: ${name}`);
@@ -39,28 +50,44 @@ const FORCED = step('Forced failure (test only)');
 const WIPE = step('Wipe the scratch project');
 
 describe('restore drill workflow (spec 0094)', () => {
-  it('runs database, then files, then the forced failure, then the wipe last', () => {
-    expect(steps.indexOf(RESTORE)).toBeLessThan(steps.indexOf(FILES));
-    expect(steps.indexOf(FILES)).toBeLessThan(steps.indexOf(FORCED));
-    expect(steps.indexOf(FORCED)).toBeLessThan(steps.indexOf(WIPE));
-    expect(steps.at(-1)).toBe(WIPE);
+  it('runs database, then files, then the forced failure, with the wipe in a later job', () => {
+    expect(Object.keys(jobs)).toEqual(['restore-test', 'wipe']);
+    expect(drillSteps.indexOf(RESTORE)).toBeLessThan(drillSteps.indexOf(FILES));
+    expect(drillSteps.indexOf(FILES)).toBeLessThan(drillSteps.indexOf(FORCED));
+    expect(drillSteps).not.toContain(WIPE);
+    expect(wipeSteps.at(-1)).toBe(WIPE);
     expect(runScript(RESTORE)).toContain('bash scripts/restore-test.sh');
     expect(runScript(FILES)).toBe('node scripts/restore-files.mjs');
     expect(runScript(WIPE)).toBe('bash scripts/restore-wipe.sh');
   });
 
-  it('the wipe always runs, and no other step runs after a failure (AC2)', () => {
-    expect(WIPE).toMatch(/\n\s+if: always\(\)\n/);
-    for (const other of steps.filter((s) => s !== WIPE)) {
-      expect(other).not.toMatch(/always\(\)|failure\(\)|cancelled\(\)/);
-    }
+  it('the wipe is a job of its own that always runs after the drill job (AC2)', () => {
+    expect(head(jobs.wipe)).toContain('\n    needs: restore-test\n');
+    expect(head(jobs.wipe)).toContain('\n    if: always()\n');
+    expect(head(jobs.wipe)).toContain('\n    runs-on: ubuntu-latest\n');
+    // Nothing else, in either job, runs after a failure or a cancel.
+    expect(code.match(/always\(\)|failure\(\)|cancelled\(\)/g)).toEqual(['always()']);
     expect(code).not.toContain('continue-on-error');
+  });
+
+  it('the wipe job brings its own checkout and database client', () => {
+    expect(wipeSteps).toHaveLength(3);
+    expect(wipeSteps[0]).toBe(drillSteps[0]);
+    expect(wipeSteps[1]).toBe(drillSteps[1]);
+    expect(wipeSteps[1]).toContain('postgresql-client-17');
+  });
+
+  it('wipe_only skips the drill and still wipes', () => {
+    // A skipped drill job does not skip the wipe, because of its always().
+    expect(head(jobs['restore-test'])).toContain('\n    if: inputs.wipe_only != true\n');
+    expect(head(jobs.wipe)).not.toContain('inputs.');
+    expect(wipeSteps.join('')).not.toContain('inputs.');
   });
 
   it('keeps the quarterly schedule, and its inputs default to a full, unforced run (FR6)', () => {
     expect(code).toContain("- cron: '0 9 15 1,4,7,10 *'");
     expect(code).toMatch(/backup_key:\n\s+description: [^\n]+\n\s+required: false\n\s+type: string\n/);
-    for (const input of ['skip_files', 'force_failure']) {
+    for (const input of ['skip_files', 'force_failure', 'wipe_only']) {
       expect(code).toMatch(new RegExp(`${input}:\\n\\s+description: [^\\n]+\\n\\s+type: boolean\\n\\s+default: false\\n`));
     }
     // On a schedule the inputs are empty, which both conditions read as "off".
@@ -92,7 +119,8 @@ describe('restore drill workflow (spec 0094)', () => {
     expect(secrets(WIPE)).toEqual(['RESTORE_TEST_ALLOW_TARGET', 'RESTORE_TEST_DB_URL', 'SCRATCH_SUPABASE_SECRET_KEY']);
     expect(secrets(FORCED)).toEqual([]);
     // Nothing is shared at workflow or job level.
-    expect(secrets(code.slice(0, code.indexOf('    steps:\n')))).toEqual([]);
+    expect(secrets(code.slice(0, code.indexOf('\njobs:\n')))).toEqual([]);
+    for (const job of Object.values(jobs)) expect(secrets(head(job))).toEqual([]);
   });
 
   it('never puts an input or other expression into script text, or the typed key into env', () => {
@@ -108,13 +136,16 @@ describe('restore drill workflow (spec 0094)', () => {
   it('asks only to read the code, and runs one drill at a time without cancelling', () => {
     expect(code).toMatch(/\npermissions:\n {2}contents: read\n\njobs:/);
     expect(code).toMatch(/\nconcurrency:\n {2}group: db-restore-test\n {2}cancel-in-progress: false\n/);
-    expect(steps[0]).toContain('persist-credentials: false');
+    expect(drillSteps[0]).toContain('persist-credentials: false');
+    expect(wipeSteps[0]).toContain('persist-credentials: false');
+    // Workflow level only, so the lock is held until the wipe job has ended.
+    expect(code.match(/concurrency:/g)).toHaveLength(1);
   });
 
-  it('every step has a time limit, and the job outlasts them all together', () => {
-    const limits = steps.map((s) => Number(s.match(/\n\s+timeout-minutes: (\d+)\n/)?.[1]));
+  it.each(['restore-test', 'wipe'])('every %s step has a time limit, and the job outlasts them all together', (name) => {
+    const limits = stepsOf(jobs[name]).map((s) => Number(s.match(/\n\s+timeout-minutes: (\d+)\n/)?.[1]));
     expect(limits.every((n) => n > 0)).toBe(true);
-    const job = Number(code.match(/\n {4}timeout-minutes: (\d+)\n/)[1]);
+    const job = Number(head(jobs[name]).match(/\n {4}timeout-minutes: (\d+)\n/)[1]);
     expect(job).toBeGreaterThan(limits.reduce((a, b) => a + b, 0));
   });
 

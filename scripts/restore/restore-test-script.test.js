@@ -699,6 +699,7 @@ function expectCleanLog(log) {
 
 // Every wiping step, in order, ending with the check.
 const WIPE_STEPS = [
+  'pg_terminate_backend',
   'cron.unschedule',
   'to_jsonb(name)',
   'CREATE SCHEMA IF NOT EXISTS public',
@@ -728,6 +729,9 @@ describe('restore wipe: a passing run', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
     const emptying = calls.find((c) => c.includes('DELETE FROM auth.%I'));
     expect(emptying).toContain("tablename <> 'schema_migrations'");
+    const ending = calls.find((c) => c.includes('pg_terminate_backend'));
+    expect(ending).toContain('usename = current_user');
+    expect(ending).toContain('pid <> pg_backend_pid()');
     expect(calls.join('\n')).not.toMatch(/deploy_markers|DELETE FROM storage|TRUNCATE/i);
   }, timeout);
 
@@ -792,6 +796,7 @@ describe('restore wipe: failures', () => {
   );
 
   it.each([
+    ['Ending other database sessions', 'psql', 'pg_terminate_backend'],
     ['Unscheduling database jobs', 'psql', 'cron.unschedule'],
     ['Listing files', 'psql', 'to_jsonb'],
     ['Deleting files', 'curl', ''],
