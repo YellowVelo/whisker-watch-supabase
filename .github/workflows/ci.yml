@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # 22, not 20: @supabase/supabase-js's realtime client needs
           # native WebSocket support, stable in Node 22+ (Node 20 throws
@@ -46,7 +46,7 @@ jobs:
           STEPS_JSON: ${{ toJSON(steps) }}
         run: node scripts/evidence/make-record.mjs frontend
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true
         with:
@@ -77,12 +77,12 @@ jobs:
       # Without `ref`, a pull request run checks out GitHub's merge of the PR
       # into main, not the candidate commit (spec 0093, FR3). On push this is
       # the pushed commit.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -178,7 +178,7 @@ jobs:
           STEPS_JSON: ${{ toJSON(steps) }}
         run: node scripts/evidence/make-record.mjs edge-functions
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true
         with:
@@ -252,7 +252,7 @@ jobs:
       PLAYWRIGHT_TEST4_SITTER_EMAIL: ${{ secrets.PLAYWRIGHT_TEST4_SITTER_EMAIL }}
       PLAYWRIGHT_TEST4_SITTER_PASSWORD: ${{ secrets.PLAYWRIGHT_TEST4_SITTER_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Spec 0092 (FR3, AC5): the container's browsers only work with the
       # same Playwright version npm installs. Fail fast, before npm ci, if
@@ -273,7 +273,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -297,7 +297,7 @@ jobs:
       # Only .png screenshots are uploaded (allow-list), so any new file type
       # Playwright writes stays out by default. Nothing is uploaded when every
       # test passes, or when a failure left no screenshot.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-report
@@ -315,7 +315,7 @@ jobs:
           STEPS_JSON: ${{ toJSON(steps) }}
         run: node scripts/evidence/make-record.mjs e2e
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true
         with:

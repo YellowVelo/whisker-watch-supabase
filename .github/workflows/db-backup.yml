@@ -98,7 +98,7 @@ jobs:
             } || true
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.skipcheck.outputs.skip != 'true'
 
       - name: Install postgresql-client 17
