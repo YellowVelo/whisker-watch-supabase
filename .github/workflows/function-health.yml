@@ -29,7 +29,7 @@ jobs:
       matrix:
         project: [dev, staging, prod]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check every function starts (${{ matrix.project }})
         env:

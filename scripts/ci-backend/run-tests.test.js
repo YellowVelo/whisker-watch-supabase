@@ -80,7 +80,7 @@ describe('the edge-functions CI job (AC4, AC5, AC6)', () => {
     expect(job.slice(0, job.indexOf('\n    steps:'))).not.toContain('continue-on-error');
     const ignored = steps.filter((s) => s.includes('continue-on-error'));
     expect(ignored).toHaveLength(1);
-    expect(ignored[0]).toMatch(/^uses: actions\/upload-artifact@v4\n/);
+    expect(ignored[0]).toMatch(/^uses: actions\/upload-artifact@v7\n/);
   });
 
   it('always destroys the backend it built', () => {
