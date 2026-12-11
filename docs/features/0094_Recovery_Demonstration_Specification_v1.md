@@ -1,6 +1,6 @@
 # 0094 — Recovery Demonstration (PA-98)
 
-**Status:** Approved (Lynn, 2026-12-10: "Approve, yes to all", including all three open questions). Not yet built.
+**Status:** Approved (Lynn, 2026-12-10: "Approve, yes to all", including all three open questions). Built and demonstrated 2026-12-11: parts B, C and D passed (record: `docs/testing/recovery-drill-2026-12-11.md`).
 **Punch list:** PA-98 (bundle B14, Phase 1). Condition D5. Adds evidence for Gate 72.
 **Classification:** PROTECTED (account deletion, storage, secrets, production backups).
 **Migration:** none planned.
