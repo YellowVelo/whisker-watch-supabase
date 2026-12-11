@@ -55,10 +55,11 @@ function localStack(workdir) {
     env: { ...process.env, DO_NOT_TRACK: '1' },
   });
   if (result.status !== 0) throw new Error(`supabase status failed (exit ${result.status}).`);
-  const { API_URL, ANON_KEY, SERVICE_ROLE_KEY } = parseStatusEnv(result.stdout);
+  const { API_URL, ANON_KEY, SERVICE_ROLE_KEY, DB_URL } = parseStatusEnv(result.stdout);
   assertLocalUrl(API_URL);
+  assertLocalUrl(DB_URL);
   if (!ANON_KEY || !SERVICE_ROLE_KEY) throw new Error('supabase status did not report both keys.');
-  return { url: API_URL, anonKey: ANON_KEY, serviceKey: SERVICE_ROLE_KEY };
+  return { url: API_URL, anonKey: ANON_KEY, serviceKey: SERVICE_ROLE_KEY, dbUrl: DB_URL };
 }
 
 async function request(stack, step, route, { method = 'GET', headers = {}, body } = {}) {
@@ -108,6 +109,8 @@ async function seed(workdir) {
       `SUPABASE_URL=${stack.url}`,
       `SUPABASE_ANON_KEY=${stack.anonKey}`,
       `SUPABASE_SERVICE_ROLE_KEY=${stack.serviceKey}`,
+      // Direct database access, for the one test that forces a fault.
+      `SUPABASE_DB_URL=${stack.dbUrl}`,
       `TEST2_EMAIL=${TEST2_EMAIL}`,
       `TEST2_PASSWORD=${password}`,
       `RESEND_WEBHOOK_SECRET=${webhookSecret}`,

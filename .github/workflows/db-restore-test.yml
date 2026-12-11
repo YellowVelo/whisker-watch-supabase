@@ -1,25 +1,63 @@
 name: Database Restore Test
 
+# The recovery drill (specs 0048 and 0094): restore a production backup into the
+# wysker-watch-restore-scratch project, restore test accounts' files into it,
+# then empty it. The repo is public, so these run logs are too.
+#
+# If a run was force-cancelled, lost its wipe runner or has a red wipe job, the
+# scratch project may still hold restored data: run this workflow again with
+# wipe_only ticked.
+
 on:
   workflow_dispatch:
     inputs:
       backup_key:
         description: 'R2 object key to restore (e.g. backups/whisker-watch-20260720-232231.dump.gpg). Leave blank for the newest backup.'
         required: false
+        type: string
+      skip_files:
+        description: 'Database only: skip the private-file restore'
+        type: boolean
+        default: false
+      # Test-only (spec 0094, AC1/AC2): proves a failed run still wipes.
+      force_failure:
+        description: 'Test only: fail the run after the data has been restored'
+        type: boolean
+        default: false
+      wipe_only:
+        description: 'No drill: only empty the scratch project'
+        type: boolean
+        default: false
   schedule:
     # 09:00 UTC on the 15th of Jan/Apr/Jul/Oct — quarterly restore drill
     # against the dedicated wysker-watch-restore-scratch project (see
     # docs/features/0048_Automated_Quarterly_Restore_Drill_Specification_v1.md).
     - cron: '0 9 15 1,4,7,10 *'
 
+# One run at a time: they share the scratch project. A second run waits for the
+# first, including its wipe job; starting it does not cancel the first.
+concurrency:
+  group: db-restore-test
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   restore-test:
+    if: inputs.wipe_only != true
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # More than every step's own limit added together, so a slow step times out
+    # by itself and the log names it.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
 
       - name: Install postgresql-client 17
+        timeout-minutes: 5
         run: |
           sudo apt-get update
           sudo apt-get install -y curl ca-certificates gnupg
@@ -31,13 +69,84 @@ jobs:
           echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
 
       - name: Run restore test
+        timeout-minutes: 12
         env:
-          BACKUP_KEY: ${{ inputs.backup_key }}
           RESTORE_TEST_DB_URL: ${{ secrets.RESTORE_TEST_DB_URL }}
           RESTORE_TEST_ALLOW_TARGET: ${{ secrets.RESTORE_TEST_ALLOW_TARGET }}
           BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+          # The database backup's R2 credentials, not the photo backup's.
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-        run: bash scripts/restore-test.sh
+        # backup_key is read from the event file: in "env:" the public log would
+        # print whatever was typed, and in the script text it could run as code.
+        run: |
+          BACKUP_KEY="$(jq -r '.inputs.backup_key // ""' "$GITHUB_EVENT_PATH")"
+          export BACKUP_KEY
+          bash scripts/restore-test.sh
+
+      # Needs the restored accounts and access rules, so it runs after the
+      # database and before the wipe. Quarterly runs include it.
+      - name: Restore test-account files
+        if: inputs.skip_files != true
+        timeout-minutes: 10
+        env:
+          RESTORE_TEST_DB_URL: ${{ secrets.RESTORE_TEST_DB_URL }}
+          RESTORE_TEST_ALLOW_TARGET: ${{ secrets.RESTORE_TEST_ALLOW_TARGET }}
+          SCRATCH_SUPABASE_URL: ${{ format('https://{0}.supabase.co', secrets.RESTORE_TEST_ALLOW_TARGET) }}
+          SCRATCH_SUPABASE_SECRET_KEY: ${{ secrets.SCRATCH_SUPABASE_SECRET_KEY }}
+          SCRATCH_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SCRATCH_SUPABASE_PUBLISHABLE_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_STORAGE_ACCESS_KEY_ID: ${{ secrets.R2_STORAGE_ACCESS_KEY_ID }}
+          R2_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.R2_STORAGE_SECRET_ACCESS_KEY }}
+          R2_STORAGE_BUCKET_NAME: ${{ secrets.R2_STORAGE_BUCKET_NAME }}
+          # The backup keeps deleted files for 30 days only, so a scheduled run
+          # may find none. A hand run must recover one.
+          FILE_DRILL_ALLOW_NO_DELETED: ${{ github.event_name == 'schedule' && '1' || '0' }}
+        run: node scripts/restore-files.mjs
+
+      - name: Forced failure (test only)
+        if: inputs.force_failure == true
+        timeout-minutes: 1
+        run: |
+          echo "force_failure is on: failing the run on purpose."
+          exit 1
+
+  # Empties the scratch project (spec 0094, FR2). A job of its own, on a new
+  # runner: a later step of the drill job is not sure to run once that job has
+  # been cancelled or has timed out. "always()" runs it after a drill that
+  # passed, failed, timed out, was cancelled by hand or was skipped (wipe_only).
+  # It does not run after a force-cancel, and it can itself fail or lose its
+  # runner (see wipe_only above).
+  wipe:
+    needs: restore-test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      - name: Install postgresql-client 17
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl ca-certificates gnupg
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Wipe the scratch project
+        timeout-minutes: 8
+        env:
+          RESTORE_TEST_DB_URL: ${{ secrets.RESTORE_TEST_DB_URL }}
+          RESTORE_TEST_ALLOW_TARGET: ${{ secrets.RESTORE_TEST_ALLOW_TARGET }}
+          SCRATCH_SUPABASE_URL: ${{ format('https://{0}.supabase.co', secrets.RESTORE_TEST_ALLOW_TARGET) }}
+          SCRATCH_SUPABASE_SECRET_KEY: ${{ secrets.SCRATCH_SUPABASE_SECRET_KEY }}
+        run: bash scripts/restore-wipe.sh
